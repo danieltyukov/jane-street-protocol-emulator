@@ -83,6 +83,18 @@ netlist covers the supplies as well. The build's own report still lists 13,136 p
 stripes have just been drawn. The next step extends the stripes over the memories
 ([`odb_stripes.py`](../odb_stripes.py)), and the number is not counted again after it.
 
+The same script computes the voltage drop from the supply pins of the tile, at the switching activity that OpenROAD assumes by
+default. The worst spot loses 0.4 mV.
+
+Three more switches in `config.json` are off, for the memories' sake. They are the ones that
+[Tiny Tapeout's memory example](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example) turns off:
+
+| Switch | What it would stop on | What covers it |
+|---|---|---|
+| `ERROR_ON_PDN_VIOLATIONS` | the 13,136 above | `power_grid.py`, layout against netlist |
+| `ERROR_ON_ILLEGAL_OVERLAPS` | 94 places where Magic sees supply stripes cross Metal4 of a memory, which is only in the abstract. All 94 are inside the two memories | `power_grid.py` finds no metal under any of those obstructions |
+| `RUN_MAGIC_DRC` | errors inside the memories | KLayout's full rule deck on the finished layout, in the precheck |
+
 ## Two sets of constraints
 
 A latch lets data through while it is open. Timing analysis follows each of those paths, which is right for the final check
