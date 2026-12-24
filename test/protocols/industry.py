@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Vehicles, machines and measuring instruments. Each judge follows the public description named above it and sees only the wire."""
 from protocols.bench import program
-from protocols.drawn import pulses
+from protocols.drawn import little, pulses
 
 
 def highs(w, pin, start=0.0):
@@ -325,6 +325,77 @@ async def dcc(bench):
     return w
 
 
+# -- HDLC: https://www.rfc-editor.org/rfc/rfc1662.txt (chapter 5 and appendix C) and appendix I of ITU-T X.25,
+#    https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-X.25-199610-I!!PDF-E&type=items, with four frames bit by bit
+
+X25_FRAMES = {(0x03, 0x3F): "11000000 111110100 1101101000110111", (0x01, 0x73): "10000000 11001110 1100000111101010",
+              (0x01, 0x3F): "10000000 111110100 11010111110111011", (0x03, 0x73): "11000000 11001110 1100110000100110"}
+FLAG = "01111110"
+
+
+def low_first(data):
+    return [b >> i & 1 for b in data for i in range(8)]
+
+
+def hdlc_frame(data, wrong=0):
+    """What goes between two flags: data, checksum, and a 0 after every five ones. The first bit of the checksum is its highest."""
+    fcs = remainder(low_first(data), 16, 0x1021, 0xFFFF) ^ 0xFFFF ^ wrong
+    return "".join(map(str, low_first(data) + bits_of(fcs, 16))).replace("11111", "111110")
+
+
+def hdlc_line(w, pin, rate, start):
+    """The bits of an NRZI line from its first change on: a change is a 0. After a rest of 15 bits or more the raster may begin anew."""
+    times = [t / w.units(1) for t, _ in w.wave[pin] if t >= start]
+    bits = "0"
+    for a, b in zip(times, times[1:]):
+        steps = (b - a) * rate
+        assert abs(steps - round(steps)) < 0.01 or steps > 16, "a change of level between two bits"
+        bits += "1" * (round(steps) - 1) + "0"
+    return bits
+
+
+async def hdlc(bench, rate=500000):
+    w = await bench.open(program("hdlc"), modes={1: "in"})
+    await w.play(5e-6)
+    start, level, t = w.now, 1, 0
+
+    def say(bits, t, faster=1.0):
+        """The other station, with a clock of its own. Returns when its last bit is over."""
+        nonlocal level
+        for bit in bits:
+            if bit == "0":
+                level ^= 1
+                w.drive(1, level, t)
+            t += w.units(1 / rate / faster)
+        return t
+
+    told = [bytes(f) for f in X25_FRAMES] + [bytes([0x03, 0x00, 0x7E, 0xFF, 0xFF, 0x1F, 0xF8, 0x00])]
+    w.send([word for data in told for word in [len(data)] + little(data)])
+    heard = [bytes([0x01, 0x73]), bytes([0x03, 0x10, 0, 0, 0, 0, 0xFF, 0x7E, 0xFE]), bytes([0x01, 0x32, 0x55])]
+    seal = lambda data, wrong=0: FLAG + hdlc_frame(data, wrong)
+    t = say(FLAG + seal(heard[0]) + hdlc_frame(heard[1]).join([FLAG, FLAG]) + "1" * 20, start + w.units(20e-6), 1.005)
+    t = say(seal(heard[2], 0x40) + FLAG + "1" * 9 + seal(heard[2])[:45] + "1" * 12 + seal(heard[2]) + "101" + seal(heard[2]) + FLAG, t, 0.995)
+    await w.play(1.3e-3 + 13 * w.latency)
+    # what the chip sent
+    line = hdlc_line(w, 0, rate, start).split(FLAG)
+    assert not line[0] and all("1" * 15 in idle for idle in line[2:-1:2]), "at rest between frames"
+    frames = line[1::2]
+    assert frames == [hdlc_frame(data) for data in told]
+    assert frames[:4] == [bits.replace(" ", "") for bits in X25_FRAMES.values()], "as printed in X.25"
+    # what it heard
+    fcs = lambda data, wrong=0: bytes(int(f"{b:08b}"[::-1], 2) for b in
+                                      (remainder(low_first(data), 16, 0x1021, 0xFFFF) ^ 0xFFFF ^ wrong).to_bytes(2, "big"))
+    words = lambda data: [0x100 | b for b in data]
+    whole = lambda data: words(data + fcs(data)) + [1]
+    cut = words(heard[2] + fcs(heard[2]))[:4]
+    got = w.words[2]
+    assert got == whole(heard[0]) + whole(heard[1]) + words(heard[2] + fcs(heard[2], 0x40)) + [2] + cut + [2] + whole(heard[2])[:-1] + [2] + \
+        whole(heard[2]), "a wrong checksum, an abort, three bits too many"
+    assert not any([await w.flags(i) for i in range(3)])
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
-         "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc}
+         "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
+         "hdlc": hdlc}

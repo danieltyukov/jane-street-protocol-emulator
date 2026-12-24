@@ -9,6 +9,8 @@
 .equ PLACES 8
 .equ BYTES 0
 .equ COUNT 1
+.data 0
+        .word 0, 0,  0, 0,  0, 0,  0, 0,  0, 0,  0, 0,  0, 0,  0, 0
 .thread 0
         sync 32clk
         pin  3, 0
