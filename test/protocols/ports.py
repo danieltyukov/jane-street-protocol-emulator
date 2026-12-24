@@ -656,8 +656,217 @@ async def c2(bench):
     return w
 
 
+# -- PIC in-circuit serial programming: PIC16F/LF182X/PIC12F/LF1822 Memory Programming Specification, DS41390D,
+#    https://ww1.microchip.com/downloads/en/DeviceDoc/41390D.pdf, sections 3.2, 4 and 8. The key and the device ID of the PIC12F1822,
+#    10 0111 000 and five bits of revision at address 0x8006, are published there
+
+class PicTarget:
+    """A chip that lets the programmer in after the key, and carries out commands. It answers as late as it may."""
+    KEY = int("01001101010000110100100001010000", 2)
+
+    def __init__(self, w, slow):
+        self.w, self.slow, self.memory, self.log = w, slow, {0x8006: 0b10_0111_000_00101}, []
+        self.last = self.rose = self.fell = self.free = 0
+        self.mode, self.bits, self.command, self.latch, self.address = "off", [], None, 0, 0
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        ns = lambda t: t / w.units(1e-6) * 1000
+        if pin == 0:
+            self.last = t
+        elif pin == 1 and level:
+            assert w.ext[0] is None, "both ends drive the data line"
+        elif pin == 3:
+            assert w.level(2) == 0 and (level or w.level(0) == 0 and ns(t - max(self.last, self.fell)) >= 100), "TENTS"
+            self.mode, self.bits, self.command, self.address = "off" if level else "key", [], None, 0
+            self.free = t + w.units(250e-6)                                 # TENTH
+        elif pin == 2 and self.mode != "off":
+            if level:
+                assert ns(t - self.fell) >= 100, "TCKL"
+                assert t >= self.free, "a clock too early: TENTH, TDLY, or the chip was still programming"
+                self.rose = t
+                if self.command in (4, 5) and self.bits:                    # reading: the bit after this edge
+                    bit = (self.sent << 1) >> len(self.bits) & 1
+                    w.drive(0, 1 - bit, t)
+                    w.drive(0, bit, t + w.units(80e-9))
+            else:
+                assert ns(t - self.rose) >= 100, "TCKH"
+                self.fell = t
+                self.bit(t)
+
+    def bit(self, t):
+        """A falling edge."""
+        w = self.w
+        if self.command in (4, 5):
+            assert not w.level(1), "the programmer drives the data line while it reads"
+            self.bits.append(0)
+            if len(self.bits) == 1:
+                w.drive(0, 1, t)
+            elif len(self.bits) == 16:
+                w.drive(0, None, t)
+                self.done(t)
+            return
+        assert w.level(1) and t - self.last >= w.units(100e-9), "TDS"
+        w.later(t + w.units(100e-9), lambda now: self.hold(t))
+        self.bits.append(w.level(0, t))
+        value, n = sum(b << i for i, b in enumerate(self.bits)), len(self.bits)
+        if self.mode == "key":
+            if n == 33:
+                self.mode, self.bits = "on" if value & 0xFFFFFFFF == self.KEY else "off", []
+                self.free = t + w.units(1e-6)
+        elif self.command is None and n == 6:
+            self.start(t, value & 31)
+        elif self.command is not None and n == 16:
+            assert value & 0x8001 == 0, "data has a zero at each end"
+            self.latch = value >> 1
+            self.done(t)
+
+    def hold(self, t):
+        assert self.last <= t, "TDH"
+
+    def done(self, t, busy=0.0):
+        self.command, self.bits, self.free = None, [], t + self.w.units(1e-6 + busy)
+
+    def start(self, t, command):
+        self.log.append(command)
+        self.done(t)
+        if command == 0:
+            self.address = 0x8000
+        if command in (0, 2, 3, 4, 5):
+            self.command, self.sent = command, self.memory.get(self.address, 0x3FFF)
+        elif command == 0x06:
+            self.address += 1
+        elif command == 0x16:
+            self.address = 0
+        elif command == 0x08:                                               # programs the latches, up to 2.5 ms
+            self.memory[self.address] = self.memory.get(self.address, 0x3FFF) & self.latch
+            self.done(t, self.slow)
+        elif command == 0x09:                                               # erases, up to 5 ms
+            self.memory = {a: v for a, v in self.memory.items() if a >= 0x8000}
+            self.done(t, 2 * self.slow)
+        else:
+            raise AssertionError(f"command {command:#x}")
+
+
+async def pic_icsp(bench):
+    w = await bench.open(program("pic_icsp"), modes={0: "tri", 3: "od"}, low=[1, 2])
+    slow = 200e-6 if bench.grid else 2.5e-3                                 # on the simulated chip, the flash is fast
+    pic, ENTER, LEAVE = PicTarget(w, slow), 0x40, 0x80
+    pause = int(slow / 68e-6) + 1
+    LOAD, READ, NEXT, HOME, WRITE, ERASE = lambda v: 0x02 | v << 8, 0x04, 0x06, 0x16, 0x08 | pause << 24, 0x09 | 2 * pause << 24
+    (word,) = await ask(w, [ENTER, 0x00 | 0x3FFF << 8] + 6 * [NEXT] + [READ], 1)
+    assert word >> 5 == 0b10_0111_000 and word & 31 == 5, "device ID"
+    words = [HOME, LOAD(0x2A5C), WRITE, NEXT, LOAD(0x0001), WRITE, HOME, READ, NEXT, READ, NEXT, READ]
+    assert await ask(w, words, 3, 10e-3) == [0x2A5C, 0x0001, 0x3FFF]
+    assert await ask(w, [LEAVE, ENTER, READ, ERASE, READ], 2, 10e-3) == [0x2A5C, 0x3FFF]
+    w.send([LEAVE])
+    await w.play(10e-6 + 2 * w.latency)
+    assert w.level(3) == 1 and not w.level(1) and pic.log.count(8) == 2 and not await w.flags()
+    return w
+
+
+# -- Spy-Bi-Wire: "MSP430 Programming With the JTAG Interface", https://www.ti.com/lit/ug/slau320aj/slau320aj.pdf, sections 2.2.2,
+#    2.2.3 and 2.3.1. From there: the shift of 0x158b with 0x55aa coming back (figure 2-4), that of 0x12568 (figure 2-5), and the
+#    identity 0x91 of the MSP430FR5739 (table 2-16). Times: data sheet of the MSP430F5529, https://www.ti.com/lit/ds/symlink/msp430f5529.pdf
+
+class SbwTarget:
+    """The two-wire logic and the JTAG state machine behind it."""
+    # state: where a TMS of 0 leads, and where a 1 does
+    STEP = {"reset": ("idle", "reset"), "idle": ("idle", "select dr"),
+            "select dr": ("capture dr", "select ir"), "select ir": ("capture ir", "reset")}
+    for x in ("dr", "ir"):
+        STEP |= {f"capture {x}": (f"shift {x}", f"exit1 {x}"), f"shift {x}": (f"shift {x}", f"exit1 {x}"),
+                 f"exit1 {x}": (f"pause {x}", f"update {x}"), f"pause {x}": (f"pause {x}", f"exit2 {x}"),
+                 f"exit2 {x}": (f"shift {x}", f"update {x}"), f"update {x}": ("idle", "select dr")}
+
+    def __init__(self, w, registers):
+        self.w, self.registers, self.on, self.slot, self.state, self.code = w, registers, False, 0, "pause dr", 0xFF
+        self.fell = self.rose = self.changed = self.lows = 0
+        self.ones, self.resets, self.chain = 0, [], []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        us = lambda t: t / w.units(1e-6)
+        if pin == 0:
+            self.changed = t
+        elif pin == 1 and level:
+            assert w.ext[0] is None, "both ends drive the data line"
+        elif pin == 2 and level:
+            low, self.rose = us(t - self.fell), t
+            if low >= 100:
+                self.on, self.slot = True, -1                               # the next clock chooses the mode
+                return
+            assert self.on and 0.025 <= low <= 7, f"the clock was low for {low:.2f} us"
+            if self.slot == 2:
+                w.drive(0, None, t)
+                self.clock()
+            self.slot = (self.slot + 1) % 3
+        elif pin == 2:
+            self.fell = t
+            if not self.on:
+                return
+            assert us(t - self.rose) >= (1 if self.slot < 0 else 0.025), "clock high"
+            if self.slot < 2:                                               # no times given for the data: 20 ns before
+                assert w.level(1) and us(t - self.changed) >= 0.02, "the programmer sends in this slot"
+                bit = w.level(0, t)
+                assert self.slot >= 0 or bit, "four wires chosen"
+                if self.slot == 0:
+                    self.tms = bit
+                elif self.slot == 1:
+                    self.tdi = bit
+            else:
+                assert not w.level(1), "the programmer must let the data line go for TDO"
+                w.drive(0, self.chain[0] if self.state[:5] == "shift" else 1, t + w.units(25e-9))
+            w.later(t + w.units(100e-6), lambda now: self.off(t))
+
+    def off(self, fell):
+        if self.fell == fell and not self.w.level(2):
+            self.on, self.state = False, "pause dr"                         # anything but reset, for the programmer to do
+
+    def clock(self):
+        """The end of the three slots: one clock of JTAG."""
+        before, after = self.state, self.STEP[self.state][self.tms]
+        self.ones = self.ones + 1 if self.tms else 0
+        if after == "reset" and self.ones >= 6:
+            self.resets.append(self.ones)
+        if "idle" in (before, after):
+            assert self.tdi, "TDI is the clock of the CPU in this state"
+        if before == "capture ir":                                          # the identity, highest bit first
+            self.chain = [0x91 >> i & 1 for i in range(7, -1, -1)]
+        elif before == "capture dr":
+            size, value = self.registers.get(self.code, (1, 0))
+            self.chain = [value >> i & 1 for i in range(size - 1, -1, -1)]
+        elif before[:5] == "shift":
+            self.chain = self.chain[1:] + [self.tdi]
+        elif before == "update ir":                                         # came in lowest bit first
+            self.code = sum(b << i for i, b in enumerate(self.chain))
+        elif before == "update dr" and self.code in self.registers:
+            self.registers[self.code] = len(self.chain), int("".join(map(str, self.chain)), 2)
+        self.state = after
+
+
+async def spy_bi_wire(bench):
+    w = await bench.open(program("spy_bi_wire"), modes={0: "tri"}, low=[1, 2])
+    ADDRESS, DATA, CAPTURE, BYPASS = 0x83, 0x41, 0x14, 0xFF                 # table 2-5
+    # the address register gives its bits 15 to 0 first and 19 to 16 last
+    chip = SbwTarget(w, {ADDRESS: (20, 0x55AAA), DATA: (16, 0x55AA), CAPTURE: (16, 0x0301)})
+    code = lambda value: [0x40 | 8, int(f"{value:08b}"[::-1], 2)]
+    assert await ask(w, [0x100, *code(CAPTURE), 16, 0], 2) == [0x91, 0x0301]
+    assert await ask(w, [*code(DATA), 16, 0x158B], 2) == [0x91, 0x55AA]
+    assert await ask(w, [*code(ADDRESS), 20, 0x12568], 2) == [0x91, 0x55AAA]
+    assert await ask(w, [*code(BYPASS), 32, 0x89ABCDEF], 2) == [0x91, 0x89ABCDEF >> 1]
+    await w.play(10e-6)
+    assert chip.registers[DATA] == (16, 0x158B) and chip.registers[ADDRESS] == (20, 0x12568) and chip.state == "idle"
+    assert await ask(w, [0x200, 0x100, *code(BYPASS)], 1) == [0x91]         # off, and on again
+    w.send([0x200])
+    await w.play(130e-6 + w.latency)
+    assert not chip.on and chip.resets == [6, 6] and w.level(0) and not await w.flags()
+    return w
+
+
 CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12,
-         "updi": updi, "ch32_swio": ch32_swio, "c2": c2,
+         "updi": updi, "ch32_swio": ch32_swio, "c2": c2, "pic_icsp": pic_icsp,
+         "spy_bi_wire": spy_bi_wire,
          "updi_nobody": updi_nobody,
          "dshot": lambda bench: dshot(bench, 600000), "dshot_bidirectional": lambda bench: dshot(bench, 600000, True),
          "dshot300_bidirectional": lambda bench: dshot(bench, 300000, True)}
