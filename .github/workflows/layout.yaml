@@ -1,0 +1,36 @@
+name: layout
+
+# Tiny Tapeout's precheck on the layout in layout/, which was built outside GitHub with the same tools and settings.
+# For the case that the build in gds.yaml does not fit in the 6 hours a job may take.
+on:
+  push:
+    branches: [layout-built-locally]
+  workflow_dispatch:
+
+jobs:
+  custom_gds:
+    runs-on: ubuntu-26.04
+    env:
+      TOP: tt_um_danieltyukov_protocol_emulator
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v7
+
+      - name: Unpack the layout
+        run: gunzip -k layout/$TOP.gds.gz layout/$TOP.nl.v.gz && sha256sum layout/*
+
+      - name: Prepare the submission
+        uses: TinyTapeout/tt-gds-action/custom_gds@ttihp27a
+        with:
+          pdk: ihp-sg13cmos5l
+          top_module: tt_um_danieltyukov_protocol_emulator
+          gds_path: layout/tt_um_danieltyukov_protocol_emulator.gds
+          lef_path: layout/tt_um_danieltyukov_protocol_emulator.lef
+          verilog_path: layout/tt_um_danieltyukov_protocol_emulator.nl.v
+
+  precheck:
+    needs: custom_gds
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Run Tiny Tapeout Precheck
+        uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
