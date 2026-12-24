@@ -19,6 +19,7 @@
         li   r2, -1              ; the line rests low: -1, or high: 0
         sync 32clk
         pin  1 << TX, 0
+        adv  2us
 next:   pop  r0
         xor  r0, r0, -1          ; every bit becomes the sum of the zeros up to it
         shl  r1, r0, 1

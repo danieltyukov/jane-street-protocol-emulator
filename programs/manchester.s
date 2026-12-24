@@ -17,6 +17,7 @@
         li   r1, 0
         sync 32clk
         pin  1 << TX, 0
+        adv  1us
 next:   pop  r0
         sync 32clk
         send r1, 4
