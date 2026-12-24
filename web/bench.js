@@ -16,7 +16,7 @@ function span(units) {
 const clocks = t => `${Math.floor(t / UNITS).toLocaleString("en")} clocks and ${Math.round(t) % UNITS}/256`;
 
 // -- the waveform
-const canvas = $("wave"), pen = canvas.getContext("2d"), LEFT = 92, SCALE = 66;
+const canvas = $("wave"), pen = canvas.getContext("2d"), LEFT = innerWidth < 600 ? 64 : 92, SCALE = 66;
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 function colour(name) {                                  // light-dark() has to be resolved by the browser
   const probe = colour.probe || (colour.probe = document.body.appendChild(document.createElement("i")));
@@ -139,11 +139,27 @@ function nearest(x, y) {
   if (at(best) < 60) { point(lane.pin, best); draw(); }
 }
 let drag = null;
-canvas.addEventListener("pointerdown", e => { drag = { x: e.offsetX, view: [...view] }; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener("pointerup", () => drag = null);
+const fingers = new Map();
+/** Where two fingers are: the middle, and how far apart. */
+const pair = () => { const [a, b] = [...fingers.values()]; return [Math.max((a + b) / 2, LEFT), Math.max(Math.abs(a - b), 20)]; };
+canvas.addEventListener("pointerdown", e => {
+  fingers.set(e.pointerId, e.offsetX); canvas.setPointerCapture(e.pointerId);
+  drag = { x: e.offsetX, y: e.offsetY, view: [...view], moved: fingers.size > 1, pair: fingers.size === 2 && pair() };
+});
+const lift = e => {
+  fingers.delete(e.pointerId);
+  if (e.type === "pointerup" && shown && drag && !drag.moved && e.pointerType === "touch") nearest(e.offsetX, e.offsetY);
+  drag = fingers.size ? { x: [...fingers.values()][0], y: 0, view: [...view], moved: true } : null;
+};
+canvas.addEventListener("pointerup", lift); canvas.addEventListener("pointercancel", lift);
 canvas.addEventListener("pointermove", e => {
   if (!shown) return;
-  if (drag) { const by = (drag.x - e.offsetX) / (canvas.clientWidth - LEFT) * (drag.view[1] - drag.view[0]); show(drag.view[0] + by, drag.view[1] + by); }
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e.offsetX);
+  if (drag && Math.hypot(e.offsetX - drag.x, e.offsetY - drag.y) > 8) drag.moved = true;
+  if (drag && drag.pair) {
+    const [mid, apart] = pair(), size = (drag.view[1] - drag.view[0]) * drag.pair[1] / apart, room = canvas.clientWidth - LEFT;
+    const t = drag.view[0] + (drag.pair[0] - LEFT) / room * (drag.view[1] - drag.view[0]), from = t - (mid - LEFT) / room * size; show(from, from + size);
+  } else if (drag) { const by = (drag.x - e.offsetX) / (canvas.clientWidth - LEFT) * (drag.view[1] - drag.view[0]); show(drag.view[0] + by, drag.view[1] + by); }
   else nearest(e.offsetX, e.offsetY);
 });
 canvas.addEventListener("wheel", e => { if (!shown) return; e.preventDefault(); zoom(Math.exp(Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120) * .003), T(Math.max(e.offsetX, LEFT))); }, { passive: false });
@@ -190,7 +206,7 @@ async function run(keep) {
   say(`${span(got.end)} of signal in ${((performance.now() - started) / 1000).toFixed(1)} s.${flags}${complaint}`, !!(flags || complaint));
   $("answers").textContent = got.answers.length ? got.answers.map(([t, ...ws]) => `thread ${t}: ` + ws.map(w => "0x" + w.toString(16).padStart(8, "0")).join(" ")).join("\n") : "None";
   if (same) { if (pointer) { const wave = got.waves[pointer.pin], i = after(wave, pointer.t); point(pointer.pin, [i - 1, i].filter(j => j >= 1 && j < wave.length / 2).sort((a, b) => Math.abs(wave[2 * a] - pointer.t) - Math.abs(wave[2 * b] - pointer.t))[0]); } draw(); }
-  else { pointer = null; $("readout").textContent = "Point at an edge to read its time. Drag to move, scroll to zoom."; $("all").click(); }
+  else { pointer = null; $("readout").textContent = matchMedia("(pointer: coarse)").matches ? "Tap an edge to read its time. Drag to move, pinch to zoom." : "Point at an edge to read its time. Drag to move, scroll to zoom."; $("all").click(); }
   if (again) { again = false; run(true); }
 }
 async function choose(name) {

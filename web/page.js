@@ -337,20 +337,21 @@ const SAYS = {
   "delay lines": "Sixteen lines of 63 steps, two for each pin.", "receivers": "Take in and send out whole words, with clock recovery.",
   "edge timers": "Four longer lines that time arriving edges.", "host port": "Where the host computer loads programs and exchanges words.",
   "memories": "Programs, 512 words of 32 bits, and data, 256 words.", "clock tree": "Brings the clock to every register at the same moment." };
-$("way").addEventListener("pointermove", e => {
+const lookAt = e => {
   if (!chip) return;
   const over = $("way"), s = eye.w / over.clientWidth, x = eye.x + (e.offsetX - over.clientWidth / 2) * s, y = eye.y - (e.offsetY - over.clientHeight / 2) * s;
   let best = null, dist = Math.max(200, 9 * s) ** 2;
   if (chip.macros.some(m => x > m.x && x < m.x + m.box[0] && y > m.y && y < m.y + m.box[1])) best = 8;
   else for (let i = 0; i < chip.cells; i++) { const dx = chip.x[i] + chip.w[i] * 8 - x, dy = chip.y[i] + 63 - y, r = dx * dx + dy * dy; if (r < dist) { dist = r; best = chip.block[i]; } }
   if (best !== pointed) { pointed = best; name(); drawDie(); }
-});
-$("way").addEventListener("pointerleave", () => { pointed = null; name(); drawDie(); });
+};
+$("way").addEventListener("pointermove", lookAt); $("way").addEventListener("pointerdown", lookAt);
+$("way").addEventListener("pointerleave", e => { if (e.pointerType === "touch") return; pointed = null; name(); drawDie(); });      // a tap stays until the next one
 function name() {
   const b = pointed === null ? null : chip.blocks[pointed];
-  const place = "The pins are at the top left, so the parts that place edges sit beside them, and the threads are in the middle. Point at the layout to see what each part does.", count = work.raw[state.corner] && show.on ? work.info.cells[state.corner][Math.max(0, Math.floor(work.clock + show.t))] : 0;
+  const place = `The pins are at the top left, so the parts that place edges sit beside them, and the threads are in the middle. ${matchMedia("(pointer: coarse)").matches ? "Tap" : "Point at"} the layout to see what each part does.`, count = work.raw[state.corner] && show.on ? work.info.cells[state.corner][Math.max(0, Math.floor(work.clock + show.t))] : 0;
   $("block").textContent = b ? `${b[0].toUpperCase() + b.slice(1)}. ${SAYS[b]}` : count
-    ? `Meanwhile the chip runs four protocols: ${count.toLocaleString("en")} of its ${chip.cells.toLocaleString("en")} cells switch in this clock, each when it flashes. ${place}` : place;
+    ? `Meanwhile the chip runs four protocols: ${count.toLocaleString("en")} of its ${(chip.cells - chip.macros.length).toLocaleString("en")} cells switch in this clock, each when it flashes. ${place}` : place;
 }
 
 // ---------------------------------------------------------------- the codec's map

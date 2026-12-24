@@ -73,7 +73,7 @@ section { padding-top: clamp(90px, 15vh, 180px); }
 .night { color-scheme: dark; color: #dfe8ee; background: #0d141a; margin-top: clamp(90px, 15vh, 180px); }
 .night section { padding-top: 0; }
 #divebox { height: 620vh; }
-.stage { position: sticky; top: 0; height: 100vh; overflow: hidden; }
+.stage { position: sticky; top: 0; height: 100vh; height: 100lvh; overflow: hidden; }
 #dive { height: 100%; }
 .words { position: absolute; left: 0; right: 0; bottom: 0; padding: 120px max(var(--edge), calc(50cqw - 840px + var(--edge))) clamp(28px, 6vh, 64px); background: linear-gradient(transparent, #0d141aee 70%); }
 .words p { margin-top: 10px; min-height: 3em; }
@@ -128,10 +128,58 @@ textarea { width: 100%; font: 14px/1.5 "IBM Plex Mono", ui-monospace, monospace;
 .more { list-style: none; padding: 0; margin: 30px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 26px clamp(20px, 4vw, 70px); }
 .more a { font-size: 22px; font-weight: 500; }
 footer { padding: 90px 0 50px; color: var(--soft); }
+i.chip { font-style: normal; }
+.finger, .above { display: none; }
+@media (pointer: coarse) {
+  .finger { display: inline; }
+  .mouse { display: none; }
+  button, select { min-height: 44px; }
+  input[type=range] { height: 44px; }
+  textarea { font-size: 16px; }                       /* smaller text makes a phone zoom in on it */
+  fieldset label span { padding-block: 9px; }
+}
 @media (max-width: 900px) {
   .top, .map, .under { grid-template-columns: minmax(0, 1fr); }
   #source { height: 360px; }
-  .die { height: 62vw; }
+  .die { height: clamp(200px, 56vh, 62vw); }
+  .words { padding-bottom: calc(100lvh - 100svh + 28px); }
+}
+@media (max-width: 700px) {
+  main { display: flex; flex-direction: column; }
+  main > * { flex: none; width: 100%; }
+  .top { display: contents; }
+  .top > * { padding-inline: var(--edge); }
+  .top h1 { order: -6; padding-block: 16px 12px; font-size: clamp(27px, 8vw, 36px); }
+  .die { order: -5; height: clamp(170px, 31vh, 62vw); }
+  #scale { order: -4; }
+  .top p { order: -3; }
+  .picks { order: -2; margin: 18px 0 14px; gap: 6px; }
+  .said-below { order: -1; }
+  .picks fieldset { width: 100%; flex-wrap: nowrap; }
+  .picks .lead { position: absolute; opacity: 0; }
+  .picks label { flex: 1; }
+  .picks label:last-child { flex-grow: 1.4; }
+  .picks label span { min-width: 0; padding-inline: 2px; }
+  #pins .chip { display: none; }
+  .above { display: inline; }
+  section { padding-top: 84px; }
+  .night { margin-top: 72px; }
+  .night .turn, .night .strip { padding-top: 76px; }
+  .night .strip { padding-bottom: 84px; }
+  #divebox { height: 520vh; }
+  #lights { grid-template-columns: repeat(4, 1fr); gap: 26px 14px; margin: 36px 0 40px; }
+  #lights i { inset: 4%; box-shadow: 0 0 5vw var(--light), 0 0 11vw color-mix(in oklab, var(--light), transparent 45%); }
+  .act input[type=range], .bar input#skew { width: 100%; }
+  .act label { width: 100%; }
+  .pick label { flex: 1; }
+  .pick select { flex: 1; min-width: 0; }
+  .pick #status { width: 100%; }
+  .zoom { display: grid; grid-template-columns: 1fr 1fr; }
+  .zoom .keys { grid-column: 1 / -1; }
+  .shift label { width: 100%; }
+  .shift select { flex: 1; min-width: 0; }
+  .shift output { flex: 1; }
+  #source { height: 300px; }
 }
 </style>
 <script>try { if (localStorage.shade === "dark") document.documentElement.style.colorScheme = "dark"; } catch {}</script>
@@ -140,13 +188,13 @@ footer { padding: 90px 0 50px; color: var(--soft); }
 <main>
 <div class="top">
   <h1>Vernier puts this edge <span id="time">7.49</span>&nbsp;ns after the clock</h1>
-  <p>It is a protocol chip whose pins move between clock cycles. Drag the sliding scale: what lights up are the cells and wires your edge
+  <p>It is a protocol chip whose pins move between clock cycles. Drag the sliding scale<span class="above"> above</span>: what lights up are the cells and wires your edge
   runs through, taken from the chip's finished layout.</p>
 </div>
 
 <div class="picks">
   <fieldset id="pins"><span class="lead">Pin</span>
-    <label><input type="radio" name="pin" value="0"><span>0</span></label><label><input type="radio" name="pin" value="1"><span>1</span></label><label><input type="radio" name="pin" value="2"><span>2</span></label><label><input type="radio" name="pin" value="3" checked><span>3</span></label><label><input type="radio" name="pin" value="4"><span>4</span></label><label><input type="radio" name="pin" value="5"><span>5</span></label><label><input type="radio" name="pin" value="6"><span>6</span></label><label><input type="radio" name="pin" value="7"><span>7</span></label><label><input type="radio" name="pin" value="all"><span>Whole chip</span></label>
+    <label><input type="radio" name="pin" value="0"><span>0</span></label><label><input type="radio" name="pin" value="1"><span>1</span></label><label><input type="radio" name="pin" value="2"><span>2</span></label><label><input type="radio" name="pin" value="3" checked><span>3</span></label><label><input type="radio" name="pin" value="4"><span>4</span></label><label><input type="radio" name="pin" value="5"><span>5</span></label><label><input type="radio" name="pin" value="6"><span>6</span></label><label><input type="radio" name="pin" value="7"><span>7</span></label><label><input type="radio" name="pin" value="all"><span>Whole<i class="chip"> chip</i></span></label>
   </fieldset>
   <fieldset id="corners"><span class="lead">Chip</span>
     <label><input type="radio" name="corner" value="fast"><span>Cold</span></label><label><input type="radio" name="corner" value="typ" checked><span>Typical</span></label><label><input type="radio" name="corner" value="slow"><span>Hot</span></label>
@@ -164,7 +212,7 @@ footer { padding: 90px 0 50px; color: var(--soft); }
     <p id="how" aria-live="polite">Loading the layout</p>
     <p class="quiet" id="reading"></p>
   </div>
-  <p class="quiet" id="block">Point at the layout to see what each part does.</p>
+  <p class="quiet" id="block"></p>
   <p class="switches"><button id="move">Pause</button> <button id="shade">Dark</button></p>
 </div>
 
@@ -193,7 +241,7 @@ footer { padding: 90px 0 50px; color: var(--soft); }
 <section aria-labelledby="maphead">
   <h2 id="maphead">Shift one pin until a real device misreads</h2>
   <p style="margin-top:16px">Vernier drove an ADAU1761 audio codec over SPI from an FPGA board and moved the data edge in steps of 0.8&nbsp;ns, at 26 clock rates.
-  The map is empty until you run the trials: move over it, or run them all.</p>
+  The map is empty until you run the trials: <span class="mouse">move over it</span><span class="finger">slide a finger across it</span>, or run them all.</p>
   <div class="act"><button id="runall">Run them all</button><span class="quiet" id="count"></span></div>
   <div class="map">
     <canvas id="map" tabindex="0" role="application" aria-label="Map of the trials: clock rate from top to bottom, shift of the data from left to right. The arrow keys move the point that is looked at."></canvas>
@@ -211,7 +259,7 @@ footer { padding: 90px 0 50px; color: var(--soft); }
 <p style="margin-top:16px">These are the project's own programs and test devices, on the reference model the chip is checked against. Zoom in on an edge
 to read its time, change the program, or shift a pin and watch the device fail.</p>
 
-<div class="bar">
+<div class="bar pick">
   <label>Protocol <select id="case" disabled></select></label>
   <button class="run" id="run" disabled>Run</button>
   <button id="stop" hidden>Stop</button>
@@ -222,12 +270,12 @@ to read its time, change the program, or shift a pin and watch the device fail.<
   <canvas id="wave" tabindex="0" role="application" aria-label="Waveform. Arrow keys move, plus and minus zoom, N and P go to the next and previous edge."></canvas>
   <div id="readout" aria-live="polite"></div>
 </div>
-<div class="bar" style="margin-top:12px">
+<div class="bar zoom" style="margin-top:12px">
   <button id="all">Show all</button><button id="out">Zoom out</button><button id="in">Zoom in</button><button id="edge">Zoom to an edge</button>
   <div class="keys"><span><i class="key" style="color:var(--chip)"></i>the chip or a pull-up</span><span><i class="key" style="color:var(--other)"></i>the device at the other end</span><span id="ghostkey" hidden><i class="key" style="border-top-style:dotted"></i>before the shift</span></div>
 </div>
 
-<div class="bar">
+<div class="bar shift">
   <label>Shift the edges of <select id="skewpin" disabled></select></label>
   <input type="range" id="skew" min="-1024" max="1023" value="0" disabled aria-label="Shift in 1/256 clock">
   <output id="skewed">0 ns</output>
@@ -238,7 +286,7 @@ to read its time, change the program, or shift a pin and watch the device fail.<
   <div>
     <h3><label for="source">Program</label></h3>
     <textarea id="source" spellcheck="false" autocomplete="off" disabled></textarea>
-    <p class="note">Change it and run it again. <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/isa.md">The instructions</a>. Ctrl+Enter runs.</p>
+    <p class="note">Change it and run it again. <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/isa.md">The instructions</a>.<span class="mouse"> Ctrl+Enter runs.</span></p>
   </div>
   <div class="side">
     <h3><label for="words">Words from the host</label></h3>

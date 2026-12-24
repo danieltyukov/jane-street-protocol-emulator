@@ -49,26 +49,28 @@ new IntersectionObserver(seen => { if (!seen[0].isIntersecting && game.on) { gam
 
 // ---------------------------------------------------------------- the dive
 const FRAMES = 96, WORDS = [
-  [0, "Follow your edge into the chip", "Keep scrolling. This is the whole die, 1.7 mm wide. The blue line runs from pin 3's delay line to its pad."],
+  [0, "Follow your edge into the chip", "Keep scrolling. This is the whole die, 1.7 mm long. The blue line runs from pin 3's delay line to its pad."],
   [.13, "Falling towards the delay line", "The two blocks at the edge are the memories. The bars on top bring the supply."],
   [.40, "63 steps in a row", "Every blue wire joins two steps. The bright spot is your edge, 0.23 ns later with each one."],
-  [.56, "Metal 4 comes off", "Without the supply bars you see metal 3, which runs from left to right."],
-  [.655, "Metal 3 comes off", "Metal 2 runs across, from one row of cells to the next."],
+  [.56, "Metal 4 comes off", "Without the supply bars you see metal 3, which runs along the rows of cells."],
+  [.655, "Metal 3 comes off", "Metal 2 runs across them, from one row to the next."],
   [.75, "Metal 2 comes off", "Metal 1 ties the transistors together inside each cell."],
   [.845, "Metal 1 comes off", "Only the transistors are left."],
   [.93, "These delayed your edge", "The gates in blue belong to its steps. Some are nearly twice as long as the others, because a longer gate switches more slowly."]];
 const dive = { pictures: [], at: 0, to: 0, drawn: -1, running: false, words: -1 };
 function drawDive() {
-  const c = $("dive"), [w, h, d] = fit(c), pen = c.getContext("2d"), want = Math.round(dive.at * (FRAMES - 1));
+  const c = $("dive"), [cw, ch, d] = fit(c), tall = ch > cw * 1.2, w = tall ? ch : cw, h = tall ? cw : ch, pen = c.getContext("2d"), want = Math.round(dive.at * (FRAMES - 1));
   let near = null; for (let r = 0; r < FRAMES && !near; r++) for (const i of [want - r, want + r]) { const p = dive.pictures[i]; if (p && p.complete && p.naturalWidth) { near = p; break; } }
   if (!near) return;
+  // on an upright screen the pictures lie on their side, so that the die fills it
   const s = Math.max(w / near.naturalWidth, h / near.naturalHeight), pw = near.naturalWidth * s, ph = near.naturalHeight * s;
   pen.setTransform(d, 0, 0, d, 0, 0); pen.imageSmoothingQuality = "high";
+  if (tall) { pen.translate(h, 0); pen.rotate(Math.PI / 2); }
   const whole = w / near.naturalWidth / s, k = Math.max(0, 1 - dive.at / .16), z = 1 + (Math.min(1, whole > .6 ? 1 : whole * 1.15) - 1) * k * k;      // on a narrow screen the whole die has to fit first
   pen.fillStyle = "#0d141a"; pen.fillRect(0, 0, w, h); pen.drawImage(near, (w - pw * z) / 2, (h - ph * z) / 2, pw * z, ph * z);
 }
 function follow() {
-  const box = $("divebox").getBoundingClientRect(), room = box.height - innerHeight; dive.to = Math.min(1, Math.max(0, -box.top / room));
+  const box = $("divebox").getBoundingClientRect(), room = box.height - $("dive").clientHeight; dive.to = Math.min(1, Math.max(0, -box.top / room));
   const n = WORDS.findLastIndex(([t]) => dive.to >= t);
   if (n !== dive.words) { dive.words = n; $("divehead").textContent = WORDS[n][1]; $("divesays").textContent = WORDS[n][2]; }
   if (!dive.running && box.top < innerHeight && box.bottom > 0) { dive.running = true; requestAnimationFrame(glide); }
