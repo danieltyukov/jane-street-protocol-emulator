@@ -2,7 +2,7 @@
 
 The same RTL runs on a PYNQ-Z2 (Zynq-7020), built with open tools. The delay lines are made of one lookup table per
 step, 0.45 ns, instead of the chip's delay cells, and calibrate the same way. The clock is 40 MHz: the FPGA's logic
-is slower than the chip's. A program is moved to it by changing its `.clock` line. That is enough for 122 of the 153
+is slower than the chip's. A program is moved to it by changing its `.clock` line. That is enough for 142 of the 176
 protocol tests on the reference model. The others are written for 60 MHz, such as Ethernet and SPI at 15 MHz.
 
 | File | What it is |

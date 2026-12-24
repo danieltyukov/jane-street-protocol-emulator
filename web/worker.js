@@ -4,7 +4,7 @@ importScripts("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js");
 
 const root = new URL(".", self.location);
 const files = ["tools/vernier/__init__.py", "tools/vernier/isa.py", "tools/vernier/asm.py", "tools/vernier/model.py",
-  "test/protocols/__init__.py", "test/protocols/bench.py", "test/protocols/devices.py", "test/protocols/decoded.py"];
+  "test/protocols/__init__.py", "test/protocols/bench.py", "test/protocols/devices.py", "test/protocols/decoded.py", "test/protocols/drawn.py"];
 let bridge;
 
 async function text(path) {

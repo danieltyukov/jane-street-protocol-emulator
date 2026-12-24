@@ -1,7 +1,7 @@
 # Protocols
 
 Every protocol is a program in [`programs/`](../programs). The hardware knows line codes, bit stuffing and
-checksums, and no protocol: 47 of the 61 programs use none of the three. The first lines of each file say which pins it uses and what the host words mean.
+checksums, and no protocol: 51 of the 66 programs use none of the three. The first lines of each file say which pins it uses and what the host words mean.
 
 "Judged by" is who decides in the tests whether the signal is right. sigrok's decoders are written by other people for
 use with logic analysers; the device models follow the data sheet of the part they stand for. The receiver of this
@@ -75,6 +75,16 @@ MCS-48 need more wires than the chip has.
 | Nintendo game controller | `nes_gamepad` | controller pad | console model, sigrok `nes_gamepad` |
 | Sega Maple Bus (Dreamcast) | `maple_bus` | console | sigrok `maple_bus` |
 | Commodore serial bus (C64) | `iec` | computer | disk drive model that takes the last byte's signal, sigrok `iec` |
+
+Five more were [drawn by lot](drawn.md), to see what happens with protocols that nobody here chose:
+
+| Protocol | Program | Role | Judged by |
+|---|---|---|---|
+| PJON over one wire | `pjon` | sender | receiver model that acknowledges |
+| GameCube and N64 controller | `joybus` | controller pad | models of both consoles |
+| SMBus, 100 kHz, with packet error checking | `smbus` | controller | thermometer model with the examples of its data sheet, sigrok `i2c` |
+| SDQ, between a phone and its Lightning cable | `sdq` | phone | cable model that checks every pulse |
+| Luos, 1 Mbaud | `luos` | node, sending and receiving | models of other nodes |
 
 ## Three that need several threads
 

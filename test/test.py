@@ -15,7 +15,7 @@ import cocotb
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, decoded, promises, targets, together, uart  # noqa: E402
+from protocols import buses, decoded, drawn, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 from vernier.host import FIFO, MAIL  # noqa: E402
 
@@ -394,3 +394,10 @@ async def usb_mouse(dut):
 @cocotb.test()
 async def ethernet_rx(dut):
     await targets.ethernet_rx(Chip(dut), sizes=(60, 61), rate=10.001e6, jitter=10e-9)
+
+
+@cocotb.test()
+@cocotb.parametrize(case=list(drawn.CASES))
+async def drawn_by_lot(dut, case):
+    """The five protocols of docs/drawn.md."""
+    await drawn.CASES[case](Chip(dut))

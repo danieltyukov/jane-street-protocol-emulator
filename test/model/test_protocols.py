@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 from conftest import needs_sigrok
-from protocols import buses, decoded, promises, targets, uart
+from protocols import buses, decoded, drawn, promises, targets, uart
 from protocols.bench import ModelBench
 from protocols.devices import seconds, sigrok, uart_receive
 
@@ -179,3 +179,34 @@ def test_usb_mouse_sigrok(tmp_path):
                                   dict(sizes=(46, 47, 900))], ids=str)
 def test_ethernet_rx(line):
     run(targets.ethernet_rx, **line)
+
+
+@pytest.mark.parametrize("name", drawn.CASES | drawn.LONG)
+def test_drawn_by_lot(name):
+    run((drawn.CASES | drawn.LONG)[name])
+
+
+class SlowHost(ModelBench):
+    """Every word takes the host a while. With 0.5 ms each, the program waits for every single one."""
+    latency = 45e-6
+
+    def send(self, words, thread=0):
+        for i, word in enumerate(words):
+            self.later(self.now + self.units((i + 1) * self.latency), lambda *_, word=word: self.mail[thread].append(word))
+
+
+class SlowerHost(SlowHost):
+    latency = 0.5e-3
+
+
+@pytest.mark.parametrize("host", [SlowHost, SlowerHost])
+@pytest.mark.parametrize("name", drawn.CASES)
+def test_drawn_by_lot_with_a_slow_host(name, host):
+    asyncio.run(drawn.CASES[name](host))
+
+
+@needs_sigrok
+def test_smbus_sigrok(tmp_path):
+    got = sigrok(run(drawn.smbus), dict(scl=0, sda=1), "i2c:scl=scl:sda=sda", "i2c=address-write:address-read:data-write:data-read",
+                 tmp_path)
+    assert " ".join(x.split()[-1] for x in got if ":" in x)[:35] == "5A 07 5A D2 3A 30 5A 22 07 C8 48 5A"

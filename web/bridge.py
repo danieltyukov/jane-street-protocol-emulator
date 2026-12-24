@@ -6,7 +6,7 @@ import re
 import sys
 
 sys.path[:0] = ["/repo/tools", "/repo/test"]
-from protocols import decoded  # noqa: E402
+from protocols import decoded, drawn  # noqa: E402
 from protocols.bench import ModelBench, assemble  # noqa: E402
 from protocols.devices import FussySpiTarget  # noqa: E402
 
@@ -17,7 +17,35 @@ MARGINS = decoded.Case(
         "Half a clock period, 50 ns, minus these is what the device needs."],
     modes={2: "in"}, device=lambda w: FussySpiTarget(w, 0, 4.1e-9, 2.6e-9), answers=[0xA5, 0xAA, 0x35], runs="spi_controller",
     RATE=10000000)
-CASES = {c.name: c for c in [MARGINS, *decoded.CASES]}
+
+
+def console(w):
+    """A GameCube asks for buttons and sticks, with the motor on."""
+    w.dmem[:4] = drawn.big(bytes.fromhex("1080807f81800a0b") + bytes(4) + bytes.fromhex("090003"))
+    drawn.Console(w, 5e-6).send([0x40, 0x03, 0x01], 30e-6)
+
+
+def receiver(w):
+    w.set_pull(0, 0)
+    drawn.PjonDevice(w, 12)
+
+
+HELLO = drawn.luos_message(3, 0xFFF, 1, 40, b"hello")
+DRAWN = [decoded.Case(name, words, seconds, pins, "", "", expect, modes=modes, device=device, answers=answers)
+         for name, words, seconds, pins, modes, device, answers, expect in [
+    ("joybus", [], 0.55e-3, dict(DATA=0), {0: "od"}, console, [],
+     ["A GameCube asks its controller for buttons and sticks (40 03 01).", "The answer is 10 80 80 7F 81 80 0A 0B."]),
+    ("smbus", [0x1B4, 0x07, 0x1B5, 0x400, 0x400, 0x1E00], 0.9e-3, dict(SCL=0, SDA=1), {0: "od", 1: "od"},
+     lambda w: drawn.SmbusTarget(w, {7: 0x3AD2}), [0x168, 0x0E, 0x16A, 0x1A4, 0x74, 0x61],
+     ["The example in the data sheet of the MLX90614 thermometer: it reads 3AD2 with the error code 30."]),
+    ("sdq", [3, 0x020074], 2e-3, dict(ID=0), {0: "od"},
+     lambda w: drawn.Accessory(w, {0x74: bytes.fromhex("75100c00000000")}), [0x75, 0x10, 0x0C, 0, 0, 0, 0, 0x66, 0x100],
+     ["A phone asks its Lightning cable what it is (74 00 02, CRC 1F).", "0x100: the cable's answer has the right CRC."]),
+    ("pjon", [12 | 4 << 8 | 1 << 16, 0x40], 5.5e-3, dict(BUS=0), {0: "tri", 1: "pp"}, receiver, [0],
+     ["The example of the specification: '@' to device 12, which acknowledges it."]),
+    ("luos", [len(HELLO), *drawn.little(HELLO)], 0.3e-3, dict(BUS=0), {0: "od"}, None, [0],
+     ["A message to every node on the network."])]]
+CASES = {c.name: c for c in [MARGINS, *decoded.CASES, *DRAWN]}
 
 
 def cases():

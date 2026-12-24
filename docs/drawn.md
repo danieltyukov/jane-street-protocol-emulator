@@ -33,4 +33,29 @@ Round 35111172 is `bd2a1f9a8ba6f680046d8ae2b4cc5c780a0abdba7f37484b25a2d6ea9ab38
 4. SDQ
 5. Luos
 
-None of them has been tried yet.
+All five run, on the reference model and on the RTL of the tree above. The programs are ordinary ones in [`programs/`](../programs), and the
+judges are in [`test/protocols/drawn.py`](../test/protocols/drawn.py).
+
+| Protocol | Program | What it does | Left out |
+|---|---|---|---|
+| PJON | `pjon`, 163 instructions | sends packets of up to 255 bytes at 16 kbaud. Waits until the wire is free, adds the length and both checksums (CRC-8 or CRC-32), keeps the wire busy until the receiver acknowledges | receiving. Sending again when nobody answers is up to the host |
+| GameCube and N64 controller | `joybus`, 68 | is the controller of either console: says what it is, answers polls from the buttons in data memory, takes the motor command | the console's side, the N64's memory and rumble packs, the GameCube's other poll formats |
+| SMBus with packet error checking | `smbus`, 87 | is the controller at 100 kHz, with clock stretching. Computes the code it sends and checks the one it receives | the target's side, giving out addresses (ARP), the alert line |
+| SDQ, the wire on which an iPhone asks its Lightning cable what it is | `sdq`, 87 | is the phone: wakes the accessory, sends requests, checks the answer's CRC | the accessory's side |
+| Luos | `luos`, 171 | is a node of the network at 1 Mbaud. One thread waits for a quiet bus, sends, notices collisions and waits for the acknowledge. A second one receives, checks and acknowledges | finding out in which order the nodes are wired, which takes two more pins. Time stamps |
+
+Who says that they are right:
+
+| Protocol | Judge | Written from |
+|---|---|---|
+| PJON | a receiver that measures the pads, samples the bits, checks both checksums and acknowledges. One more device talks first, and one is not there | the project's [PJON 4.0](https://github.com/gioblu/PJON/blob/master/specification/PJON-protocol-specification-v4.0.md) and [PJDL 5.0](https://github.com/gioblu/PJON/blob/master/src/strategies/SoftwareBitBang/specification/PJDL-specification-v5.0.md) specifications |
+| GameCube and N64 controller | both consoles, which read each bit 2 us after it began and check every pulse | the [N64brew wiki](https://n64brew.dev/wiki/Joybus_Protocol) and [Jeff Longo's measurements](https://jefflongo.dev/posts/gc-controller-reverse-engineering-part-1/) |
+| SMBus with packet error checking | a thermometer that insists on the times of the bus and refuses a wrong code. sigrok reads the bytes | the data sheet of the [MLX90614](https://media.melexis.com/-/media/files/documents/datasheets/mlx90614-datasheet-melexis.pdf). Two of its examples, with the codes 30 and 48, are in the test |
+| SDQ | a cable that checks every pulse against the least and the most in the table, and the CRC | [an article by nyansatan](https://nyansatan.github.io/lightning/), who worked it out: Apple publishes nothing about it. Its example, 74 00 02 with the CRC 1F, is in the test |
+| Luos | other nodes, which send to this one, to others and with a wrong bit, acknowledge, and disturb | the [source of the Luos engine](https://github.com/Luos-io/luos_engine), for want of a full description |
+
+sigrok has no decoder for the other four, so their only judges are models written for this test. None of the five has met a real device.
+
+The simulation of the chip found a mistake that the reference model had let pass: when the host was slow with its next word, `sdq` left
+itself too little time for the edge after it. The model's host had always been fast. With one that takes 0.5 ms per word, `smbus` failed in the
+same way. Both are corrected, and all five are now tested with a slow host too.

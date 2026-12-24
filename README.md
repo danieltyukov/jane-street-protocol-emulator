@@ -57,16 +57,20 @@ The clock period of the design in this test was 25 ns, more than the whole width
 
 The hardware knows line codes, bit stuffing and checksums, and no protocol. Everything else is a program:
 
-- **61 programs**, in the families below. 47 of them use none of the line codes, stuffing or checksums.
-- **The last 28 were written without touching the RTL**: [the USB mouse](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e200843),
+- **66 programs**, in the families below. 51 of them use none of the line codes, stuffing or checksums.
+- **The last 33 were written without touching the RTL**: [the USB mouse](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e200843),
   [the Ethernet receiver](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/a0e6e33), [ten more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/ba57a37) and
-  [sixteen more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e098a5d). The RTL changed after that for speed and to fix defects, never to make a
+  [sixteen more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e098a5d) and the five of the next point. The RTL changed after that for speed and to fix defects, never to make a
   protocol possible.
-- **The list is not our own choice.** The sigrok project has decoders for some fifty protocols that run over bare wires, and
+- **Five were drawn by lot.** The rules, and the state of the RTL, were
+  [committed](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/c92fd1b) before a public random number picked them from Saleae's lists of analyzers:
+  PJON, the GameCube and N64 controller, SMBus with error codes, SDQ (the wire on which an iPhone asks its cable what it is)
+  and Luos. All five run in simulation. [docs/drawn.md](docs/drawn.md) says how, who judges them and what they leave out.
+- **Most of the list is not our own choice either.** The sigrok project has decoders for some fifty protocols that run over bare wires, and
   every one that fits on eight pins has a program here. sigrok reads each of them correctly, and
   [a test](test/model/test_coverage.py) compares the two lists.
-- **Programs are small.** The middle one of the 61 has 39 instructions, and the largest, the USB mouse, 205. The memory holds 512.
-  52 of the programs need only one of the four threads.
+- **Programs are small.** The middle one of the 66 has 40 instructions, and the largest, the USB mouse, 205. The memory holds 512.
+  56 of the programs need only one of the four threads.
 
 | Family | Examples |
 |---|---|
@@ -97,7 +101,7 @@ device misreads. `make web` serves the same page locally.
 |---|---|
 | Design | complete: 47,558 cells and two memories on 1724 x 711 um |
 | Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
-| Tests | 97 on the chip. On the reference model 153 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 104 on the chip. On the reference model 176 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 
 ## Try it
