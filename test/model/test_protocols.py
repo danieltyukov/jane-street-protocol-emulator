@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 from conftest import needs_sigrok
-from protocols import buses, decoded, uart
+from protocols import buses, decoded, targets, uart
 from protocols.bench import ModelBench
 from protocols.devices import seconds, sigrok, uart_receive
 
@@ -76,3 +76,29 @@ def test_ethernet():
 
 def test_can_arbitration():
     run(decoded.can_arbitration)
+
+
+@pytest.mark.parametrize("rate", [100000, 400000])
+def test_i2c_memory(rate):
+    run(targets.i2c_memory, rate)
+
+
+@needs_sigrok
+def test_i2c_memory_sigrok(tmp_path):
+    got = sigrok(run(targets.i2c_memory), dict(scl=0, sda=1), "i2c:scl=scl:sda=sda,eeprom24xx", "eeprom24xx=ops",
+                 tmp_path)
+    assert got == ["Page write (addr=02, 2 bytes): DE AD", "Sequential random read (addr=01, 4 bytes): 41 DE AD 44",
+                   "Random access read (addr=02, 1 byte): DE"]
+
+
+@pytest.mark.parametrize("rate", [100000, 400000])
+def test_spi_flash(rate):
+    run(targets.spi_flash, rate)
+
+
+@needs_sigrok
+def test_spi_flash_sigrok(tmp_path):
+    got = sigrok(run(targets.spi_flash), dict(mosi=0, clk=1, miso=2, cs=4),
+                 "spi:clk=clk:mosi=mosi:miso=miso:cs=cs,spiflash", "spiflash=commands", tmp_path)
+    assert got[1:] == ["Command: Read status register (RDSR)", "Read data (addr 0x000003, 4 bytes): 03 04 05 06",
+                       "Read data (addr 0x000000, 1 bytes): 00"]

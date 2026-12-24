@@ -135,6 +135,9 @@ SWEEP = """
         li   r7, 40clk
         li   r1, 0               ; fraction of a clock to place the edge at
         li   r2, 0               ; level after the edge
+        sync 32clk
+        pin  1 << PIN, 1 << PIN  ; whatever the pin was left at, the first edge goes down
+        wait 32clk
 next:   sync 100clk
         gett r5
         and  r5, r5, -256        ; T on a whole clock

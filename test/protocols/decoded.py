@@ -4,13 +4,13 @@
 run() plays one entry on the model or on the chip and returns the bench; decode() asks sigrok.
 """
 from protocols.bench import program
-from protocols.devices import (CanRival, Follower, OneWireSlave, Phy, ShiftRegister, SwdTarget, ethernet_frames,
+from protocols.devices import (CanRival, CecFollower, Follower, OneWireSlave, Phy, ShiftRegister, SwdTarget, ethernet_frames,
                                seconds, sigrok)
 
 
 class Case:
     def __init__(self, name, words, seconds, pins, decoder, annotation, expect, modes=None, device=None, answers=None,
-                 slow=False, start=0.0, **settings):
+                 slow=False, start=0.0, first=None, **settings):
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
 
     def __repr__(self):
@@ -23,6 +23,14 @@ USB = dict(pins=dict(dp=0, dm=2), modes={0: "tri", 2: "tri", 1: "in", 3: "in"}, 
            decoder="usb_signalling:dp=dp:dm=dm:signalling=low-speed,usb_packet:signalling=low-speed")
 CAN = dict(pins=dict(can=0), decoder="can:can_rx=can:nominal_bitrate=500000", annotation="can=fields",
            modes={0: "od", 1: "od"}, ACK=1)
+
+
+def pull(pin, start, seconds):
+    """Somebody else holds an open-drain line low for a while."""
+    def device(w):
+        w.drive(pin, 0, w.now + w.units(start))
+        w.drive(pin, None, w.now + w.units(start + seconds))
+    return device
 
 
 def words_of(data):
@@ -65,6 +73,34 @@ CASES = [
          "uart=rx-data", ["00", "00", "01", "02", "FF"]),
     Case("ir_nec", [0xBA45FF00], 120e-3, dict(ir=0), "ir_nec:ir=ir", "ir_nec=addr:addr-inv:cmd:cmd-inv",
          ["Address: 0x00", "Address#: 0xFF", "Command: 0x45", "Command#: 0xBA"], slow=True),
+    # Many decoders only report a frame when the next one begins, so there are two.
+    Case("lin", [0x2A | 5 << 8, 0x44332211, 0x55, 0x01 | 1 << 8, 0], 11e-3, dict(lin=0),
+         "uart:baudrate=19200:rx=lin,lin", "lin", [
+         "Break condition", "Sync", "ID: 2A Parity: 1 (ok)", *(f"Data: 0x{i}{i}" for i in range(1, 6)),
+         f"Checksum: 0x{0xFF - (0x6A + 0xFF - 0xFF):02X}", "Break condition", "Sync", "ID: 01 Parity: 3 (ok)",
+         "Data: 0x00", "Checksum: 0x3E"], slow=True),
+    Case("modbus_rtu", [6, 0x00040311, 0x0300], 1.2e-3, dict(d=0), "uart:baudrate=115200:tx=d,modbus", "modbus", [
+         "Slave ID: 17", "Function 3: Read Holding Registers", "Start at address 0x400 / 31025",
+         "Read 3 units of data", "CRC correct"]),
+    Case("dali", [0xFE80, 0x0B05], 60e-3, dict(dali=0), "dali:dali=dali", "dali=address:command:raw", [
+         "Startbit: 1", "Raw data: FE", "Raw data: 80", "BROADCAST", "Arc Power Level: 128",
+         "Startbit: 1", "Raw data: 0B", "Raw data: 05", "Short address: 5", "Command: 5 (Recall Maximum Level)"],
+         slow=True),
+    Case("cec", [0x240, 0x04 | 0x100, 0x340], 90e-3, dict(cec=0), "cec:cec=cec", "cec=sections",
+         ["HDR: Playback_1, TV | OPC: IMAGE_VIEW_ON | R: ACK", "HDR: Playback_1, TV | OPC: PING | R: ACK"],
+         modes={0: "od"}, device=CecFollower, answers=[0, 0, 0], slow=True),
+    Case("spdif", [0x12345678, 0xDEAD0001, 0x80017FFE, 0xFFFF0000, 0, 0], 180e-6, dict(data=0), "spdif:data=data",
+         "spdif=samples:preamble", ["Preamble W", "Audio 0x567800", "Preamble M", "Audio 0xdead00", "Preamble W",
+         "Audio 0x100", "Preamble M", "Audio 0x800100", "Preamble W", "Audio 0x7ffe00", "Preamble M", "Audio 0xffff00",
+         "Preamble W", "Audio 0x0"], first=14, start=None),          # it needs the first half to find the bit rate
+    Case("ir_rc5", [5 << 6 | 0x35], 120e-3, dict(ir=0), "ir_rc5:ir=ir", "ir_rc5=address:command",
+         ["Address: 5 (Video cassette recorder 1)", "Command: 53 (Play)"], slow=True),
+    Case("am2302", [652 << 16 | 351], 9e-3, dict(sda=0), "am230x:sda=sda", "am230x=humidity:temperature:checksum",
+         ["Humidity: 65.2 %", "Temperature: 35.1 °C", "Checksum: OK"], modes={0: "od"}, device=pull(0, 1e-3, 1.1e-3),
+         slow=True),
+    # even parity over the first twelve bits, odd parity over the last twelve
+    Case("wiegand", [123 << 16 | 45678], 70e-3, dict(d0=0, d1=1), "wiegand:d0=d0:d1=d1:bitwidth_ms=2", "wiegand=state",
+         [f"1 bits {b}" for b in f"1{123:08b}{45678:016b}1"], slow=True),
 ]
 
 
@@ -83,7 +119,7 @@ async def run(bench, case):
 
 
 def decode(w, case, tmp_path):
-    return sigrok(w, case.pins, case.decoder, case.annotation, tmp_path, case.start)
+    return sigrok(w, case.pins, case.decoder, case.annotation, tmp_path, case.start)[:case.first]
 
 
 async def ethernet(bench):

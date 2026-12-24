@@ -153,10 +153,11 @@ class I2cTarget:
 
 def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0):
     """Decode the pins with sigrok, a program we did not write. pins maps channel names to pin numbers. The capture
-    begins `start` seconds into the run."""
+    begins `start` seconds into the run, or right before the first edge if that is None."""
     import subprocess
     ns = lambda t: int(round(t / 256 / world.clock * 1e9))
-    begin = world.wave[0][0][0] + world.units(start)
+    begin = world.wave[0][0][0] + world.units(start) if start is not None else \
+        min(world.wave[p][1][0] for p in pins.values()) - world.units(50e-9)
     edges = sorted((ns(max(t, begin) - begin), i, v) for i, p in enumerate(pins.values())
                    for (t, v), after in zip(world.wave[p], world.wave[p][1:] + [(float("inf"), 0)]) if after[0] > begin)
     f = tmp_path / "pins.vcd"
@@ -170,7 +171,7 @@ def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0):
                 out.write(f"#{t}\n")
                 last = t
             out.write(f"{v}{chr(33 + i)}\n")
-        out.write(f"#{last + 100000}\n")
+        out.write(f"#{max(last + 100000, ns(world.now) - ns(begin))}\n")         # many decoders end a frame on silence
     r = subprocess.run(["sigrok-cli", "-i", str(f), "-I", "vcd:downsample=10", "-P", decoder, "-A", annotation],
                        capture_output=True, text=True, timeout=50)
     assert r.returncode == 0 and not r.stderr.strip(), r.stderr
@@ -342,3 +343,107 @@ def ethernet_frames(wave, bit=100e-9):
         while i < len(edges) and edges[i] - t < 5 * bit:
             i += 1
     return frames
+
+
+class I2cController:
+    """Plays a list of transfers against the chip: ("w", bytes) and ("r", count). A read follows with a repeated start,
+    a write after a stop. Does not support clock stretching. Results are read off the pins later."""
+
+    def __init__(self, world, address, transfers, rate=400000, start=20e-6, scl=0, sda=1):
+        self.w, self.scl, self.sda, self.acks, self.reads = world, scl, sda, [], []
+        self.low, self.high = (0.65, 0.35) if rate > 100000 else (0.5, 0.5)
+        self.bit, self.t = 1 / rate, start
+        for i, (kind, what) in enumerate(transfers):
+            if i and kind == "w":
+                self._stop()
+                self.t += 3 * self.bit
+            elif i:
+                self._at(sda, None, 0.4)                 # repeated start
+                self._at(scl, None, self.low)
+                self.t += (self.low + 0.4) * self.bit
+            self._at(sda, 0, 0)
+            self._at(scl, 0, 0.4)
+            self.t += 0.4 * self.bit
+            self._byte(address << 1 | (kind == "r"))
+            if kind == "w":
+                for b in what:
+                    self._byte(b)
+            else:
+                self.reads.append([self._byte(None, last=k == what - 1) for k in range(what)])
+        self._stop()
+        self.end = self.t + 3 * self.bit
+
+    def _stop(self):
+        self._at(self.sda, 0, 0.3)
+        self._at(self.scl, None, self.low)
+        self._at(self.sda, None, self.low + 0.4)
+
+    def _at(self, pin, value, bits):
+        self.w.drive(pin, value, self.w.units(self.t + bits * self.bit))
+
+    def _byte(self, value, last=False):
+        """Starts and ends right after a fall of SCL. Returns the moments at which to look at SDA."""
+        looks = []
+        for i in range(9):
+            drive = (value >> 7 - i & 1) if value is not None and i < 8 else int(last) if value is None and i == 8 else 1
+            self._at(self.sda, None if drive else 0, 0.2)
+            self._at(self.scl, None, self.low)
+            self._at(self.scl, 0, 1.0)
+            looks.append(self.t + (self.low + 0.9 * self.high) * self.bit)
+            self.t += self.bit
+        if value is not None:
+            self.acks.append(looks[8])
+        return looks[:8]
+
+    def check(self):
+        look = lambda t: self.w.level(self.sda, self.w.units(t))
+        assert not any(look(t) for t in self.acks), "a byte was not acknowledged"
+        return [[sum(look(t) << 7 - i for i, t in enumerate(b)) for b in r] for r in self.reads]
+
+
+class SpiController:
+    """Mode 0. Sends each list of bytes with its own select and reads what comes back, right at the clock's rise."""
+
+    def __init__(self, world, transfers, rate, start=20e-6, mosi=0, sck=1, miso=2, cs=4):
+        self.w, self.miso, self.looks = world, miso, []
+        at = lambda pin, value, t: world.drive(pin, value, world.units(t))
+        at(sck, 0, 1e-6)
+        t, bit = start, 1 / rate
+        for data in transfers:
+            at(cs, 0, t)
+            t += bit
+            looks = []
+            for i in range(8 * len(data)):
+                at(mosi, data[i // 8] >> 7 - i % 8 & 1, t)
+                at(sck, 1, t + bit / 2)
+                at(sck, 0, t + bit)
+                looks.append(t + bit / 2)
+                t += bit
+            self.looks.append(looks)
+            at(cs, 1, t + bit)
+            t += 6 * bit
+        self.end = t
+
+    def answers(self):
+        bits = [[self.w.level(self.miso, self.w.units(t)) for t in looks] for looks in self.looks]
+        return [[sum(b << 7 - k for k, b in enumerate(x[i:i + 8])) for i in range(0, len(x), 8)] for x in bits]
+
+
+class CecFollower:
+    """Acknowledges every byte of a message by stretching the low part of its tenth bit."""
+
+    def __init__(self, world, pin=0):
+        self.w, self.pin, self.fall, self.n = world, pin, 0, None
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        low = (t - self.fall) / 256 / w.clock
+        if not level:
+            self.fall = t
+            if self.n is not None and self.n % 10 == 9:
+                w.drive(self.pin, 0, t + w.units(50e-6))
+                w.drive(self.pin, None, t + w.units(1.5e-3))
+        elif low > 3e-3:
+            self.n = 0
+        elif self.n is not None:
+            self.n += 1

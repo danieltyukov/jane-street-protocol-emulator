@@ -13,7 +13,7 @@ import cocotb
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, decoded, uart  # noqa: E402
+from protocols import buses, decoded, targets, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 
 
@@ -24,6 +24,10 @@ async def calibration(dut):
     dut._log.info("calibration %s", c)
     assert c["worst"] < 1.5, "an edge was seen more than a step and a half from where it should be"
     assert 0.48 < c["duty"] < 0.52
+    await w.host.load(assemble("pin 1, 0\nwait 32clk\nhalt"))        # and again with the pin left low
+    await w.host.start(0)
+    again = await w.host.calibrate()
+    assert abs(again["steps_per_clock"] - c["steps_per_clock"]) < 0.5 and again["worst"] < 1.5
 
 
 @cocotb.test()
@@ -71,3 +75,13 @@ async def ethernet(dut):
 @cocotb.test()
 async def can_arbitration(dut):
     await decoded.can_arbitration(Chip(dut))
+
+
+@cocotb.test()
+async def i2c_memory(dut):
+    await targets.i2c_memory(Chip(dut))
+
+
+@cocotb.test()
+async def spi_flash(dut):
+    await targets.spi_flash(Chip(dut))

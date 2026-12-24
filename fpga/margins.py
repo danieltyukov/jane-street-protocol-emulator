@@ -22,11 +22,16 @@ VOLUME = 0x401A                      # digital volume of the ADC, left and right
 
 
 class Spi:
-    def __init__(self, bench, rate):
-        self.bench = bench
-        bench.run("spi_controller", MODES, MOSI=MOSI, SCK=SCK, MISO=MISO, CS=CS, RATE=rate)
+    """The codec's registers through programs/spi_controller.s. Reading goes slower: its output needs the time."""
 
-    def transfer(self, *data):
+    def __init__(self, bench, write_rate, read_rate=2_000_000):
+        self.bench, self.rates, self.rate = bench, (write_rate, read_rate), None
+
+    def transfer(self, *data, rate=None):
+        rate = rate or self.rates[1]
+        if rate != self.rate:
+            self.rate = rate
+            self.bench.run("spi_controller", MODES, MOSI=MOSI, SCK=SCK, MISO=MISO, CS=CS, RATE=rate)
         words = list(data)
         words[-1] |= LAST
         return self.bench.talk(words, len(words))
@@ -37,8 +42,12 @@ class Spi:
     def read(self, address, count=1):
         return self.transfer(1, address >> 8, address & 255, *[0] * count)[3:]
 
-    def skew(self, units):
-        self.bench.do(self.bench.host.pin(MOSI, "pp", units))
+    def write_skewed(self, address, *data, skew):
+        """One write at full speed with the data line `skew`/256 clock late."""
+        self.transfer(0, rate=self.rates[0])              # loads the program with a transfer that says nothing
+        self.bench.do(self.bench.host.pin(MOSI, "pp", skew))
+        self.transfer(0, address >> 8, address & 255, *data, rate=self.rates[0])
+        self.bench.do(self.bench.host.pin(MOSI, "pp", 0))
 
 
 def arrives(spi, units, tries=4):
@@ -47,15 +56,16 @@ def arrives(spi, units, tries=4):
     for i in range(tries):
         pair = (0x55, 0xAA) if i % 2 else (0xAA, 0x55)
         spi.write(VOLUME, *(x ^ 0xFF for x in pair))
-        spi.skew(units)
-        spi.write(VOLUME, *pair)
-        spi.skew(0)
+        spi.write_skewed(VOLUME, *pair, skew=units)
         good += tuple(spi.read(VOLUME, 2)) == pair
     return good
 
 
-def edge(spi, good, bad, tries):
-    """Bisection between a skew that works and one that does not."""
+def edge(spi, bad, tries=8):
+    """The last skew that works on the way from 0 to `bad`, which must not work."""
+    if arrives(spi, bad) == 4:
+        raise RuntimeError(f"still works at a skew of {bad}: the limit is out of reach, use a faster clock")
+    good = 0
     while abs(good - bad) > 1:
         middle = (good + bad) // 2
         if arrives(spi, middle, tries) == tries:
@@ -73,18 +83,27 @@ def main():
     b = Bench(mhz)
     b.do(b.host.check())
     c = b.do(b.host.calibrate(MOSI))
-    ns = 1000 / mhz
-    print(f"one output step is {ns / c['out_steps_per_clock']:.3f} ns, one input step {ns / c['steps_per_clock']:.3f} ns")
-    rate = 5_000_000
-    spi = Spi(b, rate)
+    ns = 1000 / mhz / 256                                 # one unit of skew
+    print(f"one output step is {256 * ns / c['out_steps_per_clock']:.3f} ns")
+    spi = Spi(b, 1_000_000)
     for _ in range(3):
-        spi.transfer(0)              # three uses of the select line switch the codec to SPI
-    spi.write(0x4000, 0x01)          # its core clock, without which the other registers do not answer
-    print("clock register:", [hex(x) for x in spi.read(0x4000)], "skew 0:", arrives(spi, 0), "of 4")
-    half = 1e9 / rate / 2
-    late, early = edge(spi, 0, 1023, 8), edge(spi, 0, -1024, 8)
-    print(f"works from {early * ns / 256:.2f} to {late * ns / 256:.2f} ns of skew at {rate / 1e6} MHz")
-    print(f"setup time {half - late * ns / 256:.2f} ns, hold time {half + early * ns / 256:.2f} ns")
+        spi.transfer(0)                                   # three uses of the select line switch the codec to SPI
+    spi.write(0x4000, 0x01)                               # its core clock, without which other registers do not answer
+    if spi.read(0x4000) != [1]:
+        raise RuntimeError("the codec does not answer")
+    print("clock     data works from .. to      limit before / after the clock edge     both together")
+    for rate in (6_000_000, 7_000_000, 8_000_000, 9_000_000, 10_000_000):
+        half = 128 * round(256 * mhz * 1e6 / rate) // 256         # units from a change of the data to the clock edge
+        spi = Spi(b, rate)
+        if arrives(spi, 0) != 4:
+            print(f"{rate / 1e6:4.0f} MHz  does not work without skew")
+            continue
+        late, early = edge(spi, min(1023, half + 128)), edge(spi, max(-1024, -half - 128))
+        setup, hold = half - late, half + early
+        print(f"{rate / 1e6:4.0f} MHz  {early * ns:8.2f} .. {late * ns:6.2f} ns     {setup * ns:6.2f} / {hold * ns:5.2f} ns"
+              f"                      {(setup + hold) * ns:5.2f} ns")
+    spi = Spi(b, 1_000_000)
+    spi.write(VOLUME, 0, 0)
     print("flags:", b.do(b.host.flags()))
     b.board.close()
 
