@@ -40,7 +40,10 @@ async def placement(dut, duty):
     the delay line and the rounding of the calibration, and a skew has to move a pin by exactly that much.
 
     A pin uses its two delay lines in turn, so all its rising edges take one line and all its falling edges the other. With
-    the wires of a real layout that leaves a constant difference between the directions, and one between pins."""
+    the wires of a real layout that leaves a constant difference between the directions, and one between pins.
+
+    Where the line is shorter than the longer half of the clock, edges come early by as much as is missing, and the calibration
+    has to have said so."""
     w = await Chip(dut, duty).open(assemble("""
 again:  pop  r0
         li   r1, 100
@@ -66,7 +69,7 @@ next:   pin  3, r2
         fixed = apart if fixed is None else fixed
         dut._log.info("high %.2f, skew %d: spread %.2f, rise after fall %.2f and %.2f, apart %.2f (1/256 clock)",
                       duty, skew, spread, *rise_fall, apart)
-        assert spread < w.spread * 256 / w.calibration["out_steps_per_clock"] + 1
+        assert spread < w.spread * 256 / w.calibration["out_steps_per_clock"] + 1 + 256 * w.calibration["short"]
         assert abs(apart - fixed - skew) < 1
         assert max(abs(x) for x in (fixed, *rise_fall)) < w.match
         assert not await w.flags()

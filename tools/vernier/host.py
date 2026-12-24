@@ -125,7 +125,10 @@ class Host:
         """Measures both kinds of delay step against the clock, inside the chip, and writes the result to it.
 
         A thread places 128 edges over one clock on one pin and times each with an input line that is set to report
-        raw steps. While the pins are still inputs, as after reset, none of this can be seen outside."""
+        raw steps. While the pins are still inputs, as after reset, none of this can be seen outside.
+
+        `short` in the result is usually 0. A fast chip with an uneven clock can have delay lines that end before the longer half
+        of the clock does. Edges in that last part, `short` clocks long, leave when the line ends, so up to `short` too early."""
         await self.load(assemble(SWEEP.replace("PIN", str(pin))))
         await self.write(CAL, 128 << 18 | 256 << 8 | 252)   # 4 units per input step; tap = fraction * 252 / 512
         await self.write(LOOP, 8 | pin)
@@ -200,4 +203,4 @@ def fit(sweep):
     worst = max(abs(y - sum(p * q for p, q in zip(x, (a, b, c, d)))) for x, y in rows)
     return dict(step_len=round(64 * 256 / a), half_steps=min(255, round(2 * a / c)),
                 high=max(1, min(255, round(256 * b / a))), steps_per_clock=a,
-                out_steps_per_clock=a / c, duty=b / a, worst=worst)
+                out_steps_per_clock=a / c, duty=b / a, short=max(0.0, max(b / a, 1 - b / a) - 63 * c / a), worst=worst)

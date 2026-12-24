@@ -108,6 +108,11 @@ do. The chip measures itself, with nothing connected:
 
 In simulation the result is within one delay step at clock duty cycles of 37, 50 and 62 %.
 
+A line has 63 steps and has to cover the longer half of the clock. At the typical and the slow corner it does so for any of these
+duty cycles. At the fast corner (1.32 V, -40 C) the steps are so short that the whole line lasts 9.4 ns, enough at 60 MHz for a clock that is
+high between 44 and 56 % of the time. Beyond that, edges due after the end of the line leave at its end, for example up to 0.9 ns early at 62 %. The
+calibration knows both numbers and reports what is missing as `short`; a faster clock removes it.
+
 What the chip cannot calibrate is the path outside it. Tiny Tapeout estimates about 10 ns for the
 round trip through multiplexer and pads and a few ns of jitter on outputs, with no measured silicon yet. A fixed
 delay cancels when two pins are compared; jitter is reduced by repeating a measurement. How much remains will
