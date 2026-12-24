@@ -89,5 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ github.token }}      # without it the download shares a limit with other people's runs
       - name: Proofs, with broken versions that must be caught
         run: ./test/formal/run.sh
