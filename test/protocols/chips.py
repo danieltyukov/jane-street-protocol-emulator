@@ -262,4 +262,134 @@ async def hx711(bench):
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711}
+# -- Smart cards, ISO 7816-3: the standard is not public. ETSI TS 102 221, the one for SIM cards, says the same about characters and
+#    T=0 in its chapters 5 and 7, and has the exchanges C.1.2 and C.1.3 and the first answer to reset of annex D that are played here:
+#    https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/17.01.00_60/ts_102221v170100p.pdf
+#    That a card answers 400 to 40000 clocks after its reset is in https://en.wikipedia.org/wiki/Answer_to_reset
+
+class SmartCard:
+    """Counts its clocks, measures every bit of the reader against 0.2 etu, and does what a list says: ("in", bytes) expects these
+    bytes and ("out", bytes) sends these. `spoil` numbers characters, sent or received, that go wrong the first time."""
+
+    def __init__(self, w, answer, script, after=372, spoil=()):
+        self.w, self.answer, self.script, self.after, self.spoil = w, answer, list(script), after, set(spoil)
+        self.clocks, self.rose, self.fell, self.first, self.held, self.awake = 0, None, None, None, None, None
+        self.etu, self.free, self.busy, self.mine, self.passed, self.repeats = 0, 0, False, 0, 0, 0
+        self.edges, self.last, self.again = [], None, None
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin == 1:
+            self._clock(t, level)
+        elif pin == 2 and not level:
+            self.held, self.awake = self.clocks, None
+        elif pin == 2:
+            assert self.clocks - self.held >= 400 and w.level(0), "400 clocks with RST low"
+            self.awake = self.clocks
+            self.etu = 372 * (self.rose - self.first) / (self.clocks - 1)
+            w.later(round(t + 450 / 372 * self.etu), lambda t: self._send(self.answer, t))
+        elif pin == 0 and self.awake is not None and not self.busy and t > self.mine:
+            if not self.edges:
+                assert not level
+                assert self.last is None or t - self.last >= 11.99 * self.etu, "12 etu from character to character"
+                self.last = t
+                w.later(round(t + 10.5 * self.etu), self._character)
+            self.edges.append((t, level))
+
+    def _clock(self, t, level):
+        w = self.w
+        if level:
+            assert self.rose is None or 1e6 < w.units(1) / (t - self.rose) < 5.03e6, "clock rate"
+            self.clocks, self.first = self.clocks + 1, self.first if self.first is not None else t
+            self.rose = t
+        else:
+            if self.rose is not None and self.fell is not None:
+                assert 0.4 <= (t - self.rose) / (t - self.fell) <= 0.6, "duty cycle"
+            self.fell = t
+
+    def _character(self, t):
+        edges, self.edges, w = self.edges, [], self.w
+        for e, _ in edges:
+            n = (e - self.last) / self.etu
+            assert abs(n - round(n)) <= 0.2 and round(n) <= 10, f"an edge after {n:.2f} etu"
+        bits = [w.level(0, self.last + (i + 0.5) * self.etu) for i in range(10)]
+        assert not bits[0] and sum(bits[1:]) % 2 == 0, "parity"
+        byte, number = sum(b << i for i, b in enumerate(bits[1:9])), self.passed
+        if self.again is not None:
+            assert byte == self.again and self.repeats, "the same character again"
+        self.again = None
+        if number in self.spoil:
+            self.spoil.discard(number)
+            self.again, self.repeats, self.busy = byte, self.repeats + 1, True
+            w.drive(0, 0, t)
+            w.drive(0, None, round(t + 1.5 * self.etu))
+            self.last += self.etu                                              # it has to wait 2 etu from the 11th on
+            w.later(round(t + 1.6 * self.etu), lambda t: setattr(self, "busy", False))
+            return
+        self.passed += 1
+        kind, data = self.script[0]
+        assert kind == "in" and byte == data[0], f"character {number} is {byte:02x}"
+        self.script[0] = kind, data[1:]
+        if not data[1:]:
+            self.script.pop(0)
+            self._next(self.last + 16 * self.etu)
+
+    def _next(self, t):
+        if self.script and self.script[0][0] == "out":
+            self._send(self.script.pop(0)[1], t)
+
+    def _send(self, data, t):
+        """Sends the first character from t on, and the others after it."""
+        w, self.busy, self.last = self.w, True, t
+        wrong = self.passed in self.spoil
+        bits = [0] + [data[0] >> i & 1 for i in range(8)]
+        for i, b in enumerate(bits + [sum(bits) & 1 ^ wrong]):
+            w.drive(0, None if b else 0, round(t + i * self.etu))
+        w.drive(0, None, round(t + 10 * self.etu))
+        self.mine = t + 10 * self.etu
+
+        def sent(now):
+            lows = [(a, b) for a, b in zip(w.wave[0], w.wave[0][1:] + [(now, 1)]) if a[0] > self.mine + 1 and not a[1]]
+            if wrong:
+                self.spoil.discard(self.passed)
+                self.repeats += 1
+                assert len(lows) == 1, "one error signal"
+                (fall, _), (rise, _) = lows[0]
+                assert 10.3 <= (fall - t) / self.etu <= 10.7 and 1 <= (rise - fall) / self.etu <= 2, "error signal"
+                return self._send(data, now + 0.5 * self.etu)
+            assert not lows, "error signal without an error"
+            self.passed += 1
+            if data[1:]:
+                return self._send(data[1:], now)
+            if data is self.answer or len(self.answer) == self.passed:
+                self.etu *= self.after / 372                                   # what TA1 says holds from here on
+            self.busy, self.mine = False, now - 1
+            self._next(now)
+        w.later(round(t + 12.5 * self.etu), sent)
+
+
+async def iso7816(bench, answer=bytes.fromhex("3b90961000"), after=16, spoil=(7, 18, 31)):
+    """The card names the fastest rate of TS 102 221, 16 clocks for a bit, and with TA2 says that it goes there without being asked."""
+    w = await bench.open(program("iso7816"), modes={0: "od"})
+    script = [("in", bytes.fromhex("00b0000000")), ("out", bytes.fromhex("6c02")),
+              ("in", bytes.fromhex("00b0000002")), ("out", bytes.fromhex("b0a55a9000")),
+              ("in", bytes.fromhex("00d6000003")), ("out", bytes([0x60, 0xD6 ^ 0xFF])), ("in", b"\x01"), ("out", b"\xd6"),
+              ("in", b"\xfe\x80"), ("out", b"\x90\x00")]
+    card = SmartCard(w, answer, script, after, spoil)
+    etu = round(after * 200e-9 * w.units(1)) >> 9 << 9
+    count = lambda n: (lambda: len(w.words[0]) >= n)
+    w.send([0])
+    await w.play((len(answer) + 3) * 13 * 74.4e-6 + 0.3e-3 + 6 * w.latency, until=count(len(answer)))
+    assert bytes(w.words[0]) == answer
+    w.send([0x00B00000, etu])
+    await w.play(0.8e-3 * after / 16 + 4 * w.latency, until=count(len(answer) + 1))
+    w.send([0x00B00000, etu | 2])
+    await w.play(1e-3 * after / 16 + 6 * w.latency, until=count(len(answer) + 4))
+    w.send([0x00D60000, etu | 0x100 | 3, 0x80FE01])
+    await w.play(1.5e-3 * after / 16 + 5 * w.latency, until=count(len(answer) + 5))
+    assert w.words[0][len(answer):] == [0x16C02, 0xA5, 0x5A, 0x19000, 0x19000] and not card.script
+    assert card.repeats == len(spoil) and not card.spoil and not await w.flags() and not await w.flags(1)
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816}
