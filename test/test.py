@@ -654,7 +654,8 @@ async def ethernet_rx(dut):
 
 
 if more.CASES:
-    @cocotb.test(skip=not RTL)                                   # these add programs, no new use of the hardware
+    # They add programs and no new use of the hardware, so the plain netlist is spared them. With the delays of a layout they run too.
+    @cocotb.test(skip=not RTL and "ROUTED" not in os.environ)
     @cocotb.parametrize(case=list(more.CASES))
     async def another(dut, case):
         """The protocols of industry.py, chips.py, ports.py and everyday.py."""

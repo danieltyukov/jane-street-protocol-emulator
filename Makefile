@@ -38,7 +38,7 @@ formal:
 
 # Protocol programs on the reference model, judged by device models and by sigrok if it is installed.
 model:
-	$(PY) -m pytest -q test/model
+	$(PY) -m pytest -q -n 4 test/model
 
 # The project's page: the layout, the measurements, and the programs running in the browser.
 web:
@@ -68,8 +68,17 @@ define simulate
 	cd build/$(1) && $(PY) -m cocotb_tools.check_results results.xml
 endef
 
+# In four parts, which make -j4 runs at the same time. TESTS=test.i2c picks one.
+PARTS := 1 2 3 4
+ifdef TESTS
 test:
-	$(call simulate,rtl,,,)
+	$(call simulate,rtl,,,COCOTB_TEST_FILTER="'$(TESTS)'")
+else
+test: $(PARTS:%=test-part%)
+endif
+
+test-part%:
+	$(call simulate,rtl$*,,,COCOTB_TEST_FILTER="$$($(PY) part.py $* $(words $(PARTS)))")
 
 synth: $(SYNTH_NETLIST)
 	@cat build/area_summary.txt

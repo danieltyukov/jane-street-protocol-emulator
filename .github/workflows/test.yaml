@@ -30,16 +30,41 @@ jobs:
         run: ./test/unit/run.sh
 
       - name: Protocols on the reference model
-        run: python -m pytest -q test/model
+        run: python -m pytest -q -n 4 test/model
 
       - name: Random programs, chip against model
         run: python test/lockstep/run.py --seeds 60 --cycles 3000 --jobs 4 && python test/lockstep/run.py --first 1048576 --seeds 20 --cycles 3000 --jobs 4 && JOBS=4 ./test/lockstep/broken.sh
+
+  chip:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install iverilog and sigrok, whose decoders judge the protocol tests
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y iverilog sigrok-cli
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
 
       - name: Protocols on the chip
         run: |
           cd test
           make clean
-          make
+          COCOTB_TEST_FILTER="$(python part.py ${{ matrix.part }} 4)" make
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
@@ -53,7 +78,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results
+          name: test-results-${{ matrix.part }}
           path: |
             test/tb.fst
             test/results.xml

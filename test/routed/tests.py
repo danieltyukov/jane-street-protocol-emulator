@@ -7,7 +7,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HERE), str(HERE.parent / "tools")]
-os.environ["GATES"] = "yes"
+os.environ["GATES"] = os.environ["ROUTED"] = "yes"
 import test  # noqa: E402
 
 for value in list(vars(test).values()):
