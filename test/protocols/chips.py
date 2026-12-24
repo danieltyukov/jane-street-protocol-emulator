@@ -69,7 +69,7 @@ class Hd44780:
 
     def _take(self, t, nibble):
         w = self.w
-        assert t >= self.busy, f"busy for {(self.busy - t) / w.units(1e-6):.1f} us more, step {self.steps}, {nibble:x}, {self.half}"
+        assert t >= self.busy, f"still busy at step {self.steps}"
         if self.wide:
             assert not w.level(self.RS) and nibble == (3 if self.steps < 3 else 2)
             self.steps, self.wide = self.steps + 1, self.steps < 3
@@ -1083,5 +1083,145 @@ async def mipi_dsi_lp(bench):
     return w
 
 
+# -- Anybus CompactCom 40 in SPI mode, by HMS. Frame, control and status byte, repeating, messages, CRC: chapters 6 and 10 and
+#    appendix H of the software design guide HMSI-216-125, https://hmsnetworks.blob.core.windows.net/nlw/docs/default-source/
+#    products/anybus/manuals-and-guides---manuals/hms-hmsi-216-125.pdf . Times: chapter 3.4.3 of the hardware guide,
+#    hms-hmsi-216-126.pdf in the same place, with the longer ones of the older firmware
+
+def compact_crc(data):
+    return (crc(data, 32, 0x04C11DB7, 0xFFFFFFFF) ^ 0xFFFFFFFF).to_bytes(4, "big")
+
+
+class CompactCom:
+    """The module: keeps the process data, and answers one command, Get_Attribute for the module type."""
+    MOSI, MISO, SCK, SS = range(4)
+
+    def __init__(self, w):
+        self.w, self.inside, self.frames, self.sent = w, False, [], []
+        self.rose = self.fell = self.moved = self.selected = -1e12
+        self.toggle, self.written, self.answers, self.last = None, None, [], b""
+        self.spoil_in, self.spoil_out = None, None                             # a bit to damage on the way in, or out
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        s = lambda x: w.units(x - w.grid) - 2
+        if pin == self.SS and not level:
+            assert not w.level(self.SCK), "mode 0: the clock rests low"
+            self.inside, self.bits, self.out, self.selected = True, [], bytearray(), t
+            self._drive(t)
+        elif pin == self.SS and self.inside:
+            assert t - self.rose >= s(20e-9) and not w.level(self.SCK)
+            self.inside = False
+            w.drive(self.MISO, None, t + w.units(20e-9))
+            self._frame()
+        elif not self.inside:
+            return
+        elif pin == self.MOSI:
+            assert t - self.rose >= s(10e-9), "data hold time"
+            self.moved = t
+        elif pin == self.SCK and level:
+            assert t - self.rose >= s(50e-9) and t - self.fell >= s(20e-9) and t - self.selected >= s(20e-9), "20 MHz at most"
+            assert t - self.moved >= s(10e-9), "data setup time"
+            self.bits.append(w.level(self.MOSI) ^ (len(self.bits) == self.spoil_in))
+            self.rose = t
+        elif pin == self.SCK:
+            assert t - self.rose >= s(20e-9)
+            self.fell = t
+            self._drive(t)
+
+    def _drive(self, t):
+        """The next bit, as late as allowed."""
+        i, n = divmod(len(self.bits), 8)
+        if n == 0:
+            self._more(i)
+        if i < len(self.out):
+            self.w.drive(self.MISO, self.out[i] >> 7 - n & 1 ^ (len(self.bits) == self.spoil_out), t + self.w.units(20e-9))
+
+    def _data(self):
+        return bytes(int("".join(map(str, self.bits[i:i + 8])), 2) for i in range(0, len(self.bits) - 7, 8))
+
+    def _more(self, i):
+        """Adds to the answer what the module knows when byte i begins."""
+        got = self._data()
+        if i == 0:
+            self.out += bytes([0, 0, 0x05, 0x00])                              # LEDs 1A and 2A are on
+        elif i == 4:
+            repeated = self.toggle is not None and got[0] >> 7 == self.toggle
+            self.message = self.last if repeated else self.answers.pop(0) if self.answers else b""
+            self.last = self.message
+            self.out += bytes([0x0C, 0b10 | (0x18 if self.message else 0)])    # PROCESS_ACTIVE, supervised; one command is welcome
+            self.out += (0x12345678).to_bytes(4, "little")                     # network time
+        elif i == 10:
+            room, size = (2 * int.from_bytes(got[k:k + 2], "little") for k in (2, 4))
+            assert len(self.message) <= room
+            self.size = room + size
+            self.out += self.message.ljust(room, b"\0") + bytes(range(0xA1, 0xA1 + size))
+            self.out += compact_crc(self.out)
+        if i >= 12 and i == 12 + self.size and not self._valid(got):
+            self.out[-2] ^= 0xFF                                               # tells the host that its frame was damaged
+
+    def _valid(self, got):
+        return got[8 + self.size:12 + self.size] == compact_crc(got[:8 + self.size])
+
+    def _frame(self):
+        got = self._data()
+        assert len(self.bits) % 8 == 0 and len(got) == len(self.out) == 14 + self.size, "14 bytes and the two fields"
+        self.frames.append(got)
+        self.sent.append(bytes(self.out))
+        if not self._valid(got) or got[0] >> 7 == self.toggle:
+            return
+        assert self.toggle is not None or got[0] >> 7, "the first frame has its toggle bit set"
+        self.toggle, room = got[0] >> 7, 2 * int.from_bytes(got[2:4], "little")
+        if got[0] & 1:
+            self.written = got[8 + room:8 + self.size]
+        if got[0] & 0x08:
+            message = got[8:8 + room]
+            assert got[0] & 0x10 and message[8] == 0x41 and message[5:8] == b"\1\1\0" and message[10] == 1, "Get_Attribute 1, object 1"
+            self.answers.append(bytes([2, 0, 0, 0, message[4], 1, 1, 0, 1, 0, 1, 0, 0x03, 0x04]))       # 0403h: CompactCom 40
+
+
+async def anybus(bench):
+    for data, value in ("0102030405060708", "ebf47227"), ("0055aaff0f5aa5f0", "bea73a2d"), ("0102040810204080", "9af64b49"):
+        assert compact_crc(bytes.fromhex(data)).hex() == value                 # the examples in appendix H
+    w = await bench.open(program("anybus"), modes={1: "in"})
+    module, back = CompactCom(w), []
+
+    async def transfer(control, message, process, room, good=1):
+        """One frame, as the host's driver would lay it out."""
+        frame = bytes([control, 0]) + room.to_bytes(2, "little") + (len(process) // 2).to_bytes(2, "little") + bytes([0, 0x03])
+        frame += message.ljust(2 * room, b"\0") + process
+        padded = frame + bytes(-len(frame) % 4)
+        size = len(frame) + 6
+        w.send([int.from_bytes(padded[i:i + 4], "big") for i in range(0, len(padded), 4)])
+        back.append((size + 3) // 4 + 1)
+        await w.play(0.2e-3 + (len(padded) // 4 + back[-1]) * w.latency, until=lambda: len(w.words[1]) == sum(back))
+        words, count = w.words[1][-back[-1]:], len(module.frames)
+        assert len(w.words[1]) == sum(back) and count == len(back) and words[-1] == good, (words, count)
+        got = b"".join(x.to_bytes(4, "big") for x in words[:-1])[:size]
+        if good or module.spoil_in is not None:
+            assert got == module.sent[-1]
+        if module.spoil_in is None:
+            assert module.frames[-1][:-2] == frame + compact_crc(frame)              # and a word of padding, of any value
+        module.spoil_in = module.spoil_out = None
+        return got
+
+    ask = bytes([0, 0, 0, 0, 0x5A, 1, 1, 0, 0x41, 0, 1, 0])                    # which type of module are you?
+    await transfer(0x80 | 0x18 | 0x02 | 1, ask, bytes.fromhex("c0de1234"), 7)
+    assert module.written == bytes.fromhex("c0de1234") and module.answers
+    module.spoil_out = 100
+    await transfer(0x02, b"", b"\0\0", 7, good=0)
+    got = await transfer(0x02, b"", b"\0\0", 7)                                # again, with the same toggle bit
+    assert got[5] & 0x18 == 0x18 and got[10:24].hex() == "020000005a01010001000100" + "0304" and got[24:26] == b"\xa1\xa2"
+    module.spoil_in = 75
+    await transfer(0x82 | 1, b"", bytes.fromhex("beef"), 0, good=0)
+    assert module.written == bytes.fromhex("c0de1234")
+    await transfer(0x82 | 1, b"", bytes.fromhex("beef"), 0)
+    assert module.written == bytes.fromhex("beef")
+    got = await transfer(0x02, b"", b"", 0)                                    # the shortest frame
+    assert got[:10].hex() == "000005000c0278563412"
+    assert not await w.flags() and not await w.flags(1)
+    return w
+
+
 CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe, "i3c": i3c,
-         "dp_aux": dp_aux, "mipi_dsi_lp": mipi_dsi_lp}
+         "dp_aux": dp_aux, "mipi_dsi_lp": mipi_dsi_lp, "anybus": anybus}
