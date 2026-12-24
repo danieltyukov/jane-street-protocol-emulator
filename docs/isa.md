@@ -14,6 +14,19 @@ The assembler, the reference model and the RTL are written from this page.
 0.28 s, so two times are compared by the sign of their difference and must be less than 0.14 s apart. Longer
 pauses are made of several `wait`s.
 
+## What a source file looks like
+
+    .clock 60MHz              ; the times below are converted with it
+    .equ BIT baud(1500000)    ; one bit period. Also ns, us, ms, clk, and top(0x1021, 16) for checksums
+    .data 0                   ; what follows is in data memory when the program starts
+    table:  .word 1, 2, BIT   ; a label there is a word address
+    text:   .byte 'a', 'b'    ; four in a word, the first in the low bits
+    .thread 0                 ; thread 0 starts here
+            li   r1, table
+    loop:   ld   r0, [r1]
+            liw  r2, 100ms    ; any 32-bit constant, as two instructions
+            beq  r0, r0, loop
+
 ## Formats
 
     31    27 26 24 23 21 20 18 17                 0

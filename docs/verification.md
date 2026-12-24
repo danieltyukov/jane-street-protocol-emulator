@@ -11,6 +11,7 @@ when it should: the broken versions below are part of the test suite.
 | Does the RTL do what [isa.md](isa.md) says? | Random programs run on the RTL and on a reference model written from that page. Every finished instruction must agree in clock, thread, address, T and result, every output edge in its time, and memory and flags at the end | `test/lockstep` |
 | Are the signals really the protocol? | Judged by sigrok's decoders and by models of the other device, on the reference model and again on the chip | `test/protocols`, `test/model`, `test/test.py` |
 | Does an edge land where it was asked to? | Unit benches of the edge placer and the edge timer at the step delays of the process corners, and at clock duty cycles from 33 to 67 % | `test/unit` |
+| Does the chip measure other devices correctly? | It measures a simulated device whose setup and hold times are known, from nothing but its answers, and has to find both to within one delay step | `margins` in `test/test.py` |
 | Can the placer ever go wrong? | Proof, for any sequence of requests | `test/formal` |
 | Are the latches safe? | Proof that the latch storage equals a register file, for any writes and any clock | `test/formal` |
 | Does the mapped netlist still work? | The same chip tests on the gates | `make test-gl` |
@@ -70,6 +71,8 @@ Some of the defects these methods exposed, all of them fixed:
 - The placer assumed that the clock is high for half of its period. On the FPGA it was 43 %, which moved every
   edge launched on the falling clock edge by almost 2 ns. Now the calibration measures it.
 - The decoder for the SD card stayed silent because the program read the card without giving it clock pulses.
+- The Ethernet receiver looked one word too far when a frame was bad. In the simulated chip that word had never been
+  written and was unknown, which the reference model, whose memory starts with zeros, could not show.
 - The first S/PDIF program could not prepare its samples in time on one thread. The `late` flag said so before any
   decoder did. It now uses two threads.
 

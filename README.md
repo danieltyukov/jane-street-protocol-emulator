@@ -37,8 +37,8 @@ The clock period of the design in this test was 25 ns, more than the whole width
 
 ## What it speaks
 
-33 programs, the longest of them 106 instructions: UART, MIDI, SPI and I2C (as controller and as target),
-1-Wire, CAN, LIN, FlexRay, USB low speed, USB Power Delivery, Ethernet 10BASE-T, MDIO, JTAG, SWD, SD card, Modbus,
+35 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
+controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SD card, Modbus,
 DMX512, DALI, HDMI CEC, I2S, S/PDIF, WS2812, PS/2, infrared remotes, Wiegand, EM4100, Qi, a humidity sensor and a game
 controller. [docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
 
@@ -48,7 +48,7 @@ controller. [docs/protocols.md](docs/protocols.md) lists them with the independe
 |---|---|
 | RTL | complete, 684,000 um2 of cells, 56 % of the die, two SRAM macros |
 | Clock | 60 MHz |
-| Tests | 72 on the reference model, 32 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 84 on the reference model, 36 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 | Layout | in progress |
 
