@@ -55,3 +55,11 @@ jobs:
             test/tb.fst
             test/results.xml
             test/output/*
+
+  formal:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+      - name: Proofs, with broken versions that must be caught
+        run: ./test/formal/run.sh

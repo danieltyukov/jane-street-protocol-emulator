@@ -1,0 +1,23 @@
+# The edge placer keeps its promises for any sequence of requests. The properties are in src/vn_placer.v.
+# broken: looks for a counterexample with the helper counters left out, so that only the claims themselves can fail.
+[tasks]
+prove
+broken
+
+[options]
+prove: mode prove
+prove: depth 8
+broken: mode bmc
+broken: depth 16
+
+[engines]
+smtbmc z3
+
+[script]
+prove: read -formal vn_line.v vn_placer.v
+broken: read -formal -DFORMAL_CLAIMS vn_line.v vn_placer.v
+prep -top vn_placer
+
+[files]
+../../src/vn_placer.v
+vn_line.v line_stub.v

@@ -70,13 +70,69 @@ module vn_placer #(
     end
   end
 
+`ifdef FORMAL
+  always @* neg = neg_d;               // the half clock in between is accounted for in the properties below
+`else
   always @(negedge clk or negedge rst_n)
     if (!rst_n) neg <= 2'd0;
     else        neg <= neg_d;
+`endif
 
   wire y0, y1;
   vn_line #(.PS(PS)) u_line0 (.a(pos[0] ^ neg[0]), .sel(sel0), .y(y0));
   vn_line #(.PS(PS)) u_line1 (.a(pos[1] ^ neg[1]), .sel(sel1), .y(y1));
   assign y = ~(y0 ^ y1);
+
+`ifdef FORMAL
+  // Proved for any sequence of requests (test/formal).
+  //
+  // still:  a line is set again only when no edge has entered it for three clocks. An edge on the falling clock edge
+  //         enters half a clock later, which leaves 2.5 clocks, 41 ns at 60 MHz. The whole line spans 23 ns at most.
+  // level:  the two lines together always say the level last asked for, and only one of them moves in a clock.
+  // exact:  an edge that is not flagged `close` leaves with the delay and on the clock edge that were asked for.
+  // close:  the flag is raised exactly when the change before last was less than GAP clocks ago.
+  reg        past = 1'b0;
+  reg  [1:0] age0, age1, lines;          // clocks since an edge entered each line
+  reg  [2:0] gap1, gap2;                 // clocks since the last change and since the one before it
+  reg  [5:0] sel0_q, sel1_q, tap_q;
+  reg        level_q, half_q;
+  initial assume (!rst_n);
+  always @(posedge clk) begin
+    past <= 1'b1;
+    if (past) assume (rst_n);
+    lines   <= pos ^ neg_d;
+    sel0_q  <= sel0;
+    sel1_q  <= sel1;
+    level_q <= level;
+    tap_q   <= tap1;
+    half_q  <= h1;
+  end
+  wire       moved0 = pos[0] ^ neg_d[0] ^ lines[0], moved1 = pos[1] ^ neg_d[1] ^ lines[1];
+  wire [2:0] next1  = (gap1 == GAP) ? gap1 : gap1 + 3'd1, next2 = (gap2 == GAP) ? gap2 : gap2 + 3'd1;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin age0 <= 2'd3; age1 <= 2'd3; gap1 <= GAP; gap2 <= GAP; end
+    else begin
+      age0 <= moved0 ? 2'd1 : (age0 == 2'd3) ? 2'd3 : age0 + 2'd1;
+      age1 <= moved1 ? 2'd1 : (age1 == 2'd3) ? 2'd3 : age1 + 2'd1;
+      gap1 <= change ? 3'd1 : next1;
+      gap2 <= change ? next1 : next2;
+    end
+  always @(posedge clk) if (rst_n && past) begin
+    a_still0: assert (sel0 == sel0_q || (!moved0 && age0 == 2'd3));
+    a_still1: assert (sel1 == sel1_q || (!moved1 && age1 == 2'd3));
+    a_one:    assert (!(moved0 && moved1));
+    a_level:  assert (^(pos ^ neg_d) == ~(go ? level_q : level));
+    a_exact:  assert (!go || close || (line ? sel1 : sel0) == tap_q);
+    a_half:   assert (!go || half == half_q);
+    a_close:  assert (!change || taken == (gap2 < GAP));
+`ifndef FORMAL_CLAIMS
+    // the counters that make the induction close
+    a_busy2:  assert ((turn ? busy1 : busy0) == GAP - gap2);
+    a_busy1:  assert ((turn ? busy0 : busy1) == GAP - gap1);
+    a_order:  assert (gap1 < gap2 || gap1 == GAP);
+    a_line:   assert (!go || (line != turn && gap1 == 3'd1));
+`endif
+  end
+`endif
 endmodule
 `default_nettype wire

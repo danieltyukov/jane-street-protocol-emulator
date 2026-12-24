@@ -16,12 +16,12 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit model lockstep test synth test-gl docs clean
+.PHONY: setup check lint unit formal model lockstep test synth test-gl docs clean
 
 setup:
 	./scripts/setup.sh
 
-check: lint unit model lockstep test synth test-gl
+check: lint unit formal model lockstep test synth test-gl
 
 lint:
 	$(LINT) $(SOURCES)
@@ -29,6 +29,10 @@ lint:
 
 unit:
 	./test/unit/run.sh
+
+# Needs SymbiYosys and z3.
+formal:
+	./test/formal/run.sh
 
 # Protocol programs on the reference model, judged by device models and by sigrok if it is installed.
 model:
