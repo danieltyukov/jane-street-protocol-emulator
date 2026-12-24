@@ -11,6 +11,7 @@ protocol tests on the reference model. The others are written for 60 MHz, such a
 | `pynq_z2/` | Top level, pins, and the feedback cut that lets the tools accept a delay line |
 | `bench.py` | Loads the bitstream, calibrates, and talks to the audio codec on the board |
 | `margins.py` | Finds the codec's setup and hold limits at five clock rates, in 15 seconds |
+| `limits.py` | Fills in the codec's SPI timing table: data, select line and answer, in three seconds |
 | `shmoo.py` | The full map, 6,656 points in four minutes |
 | `figure.py` | Draws the map |
 | `results/` | What was measured |
@@ -39,13 +40,29 @@ data sheet. An earlier build of the FPGA gave the same map except for 35 of the 
 `margins.py`, which looks for the limits in finer steps, found them between 6 and 10 MHz at most 0.4 ns before the edge and
 1.5 to 2.7 ns after it. Three runs in a row agreed to within 0.1 ns.
 
+**The codec's timing table, filled in by the chip.** `limits.py` finds four limits by trying, and one delay by noting the
+times of the edges on two pins. It takes three seconds. These are the lowest and highest values of 20 runs:
+
+| SPI port of the codec | Measured | Data sheet |
+|---|---|---|
+| Data valid before the rising clock edge | -0.1 to 0.0 ns | at least 5 ns |
+| Data held after the rising clock edge | 1.5 to 1.6 ns | at least 5 ns |
+| Select line low before the first rising edge | 0.9 to 1.1 ns | at least 5 ns |
+| Select line low after the last rising edge | 1.2 ns | at least 10 ns |
+| Answer after the falling clock edge | 7.8 to 8.7 ns | not in its timing table |
+
+The data limits (here at 8 MHz) and the answer come from `programs/spi_controller.s` as it is. For the select line a small
+program puts it 50 ns from the clock edge, and the skew register does the rest. A trial in which the chip could not place
+an edge where it was asked to raises a flag, and the script stops. The data sheet is Rev. F, Table 7, and
+[all 20 runs](results/codec_spi_limits.csv) are in this folder.
+
 **A mistimed write can go anywhere.** Its address is as likely to be misread as its data. In a second run of the map the
 codec stopped answering over SPI at 5.8 MHz, and that run is not used here. It was back in its I2C mode with stray values in
 many registers, and ignored its select line until register 0x403D was cleared over I2C. Expect the same from other devices,
 and test on one that may be switched off.
 
-**The absolute position** of the band includes the difference between the two pins' paths through the FPGA, which the
-calibration does not see: a nanosecond or so. Its width does not depend on that.
+**The absolute position** of the band, and with it each value in the table, includes the difference between the two pins' paths
+through the FPGA, which the calibration does not see: a nanosecond or so. The width of the band does not depend on that.
 
 **The calibration** on all eight pins gives 60 to 61 input steps and 52 to 57 output steps per clock, and finds that the
 clock is high for 41 to 43 % of its period inside the FPGA. The worst edge is 1 to 2 ns away from the fitted line,
@@ -58,6 +75,7 @@ because the wires between lookup tables differ in length from step to step. On t
 fpga/build.sh 22.500                                     # 900 / 22.5 = 40 MHz
 python fpga/margins.py 40 build/fpga-22.500/vernier.bit
 python fpga/shmoo.py 40 fpga/results/codec_spi_shmoo.csv
+python fpga/limits.py
 ```
 
 Set the boot jumper to JTAG and the power jumper to USB. The codec stays in SPI mode until it loses power, so run

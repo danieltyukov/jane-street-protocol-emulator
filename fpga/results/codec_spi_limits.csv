@@ -1,0 +1,121 @@
+run,what,ns,data_sheet_ns
+1,data before the rising clock edge,-0.10,5
+1,data after the rising clock edge,1.56,5
+1,select low before the first rising edge,0.88,5
+1,select low after the last rising edge,1.17,10
+1,answer after the falling clock edge (earliest),7.81,
+1,answer after the falling clock edge (latest),8.59,
+2,data before the rising clock edge,-0.10,5
+2,data after the rising clock edge,1.56,5
+2,select low before the first rising edge,0.98,5
+2,select low after the last rising edge,1.17,10
+2,answer after the falling clock edge (earliest),7.81,
+2,answer after the falling clock edge (latest),8.59,
+3,data before the rising clock edge,-0.10,5
+3,data after the rising clock edge,1.56,5
+3,select low before the first rising edge,0.98,5
+3,select low after the last rising edge,1.17,10
+3,answer after the falling clock edge (earliest),7.81,
+3,answer after the falling clock edge (latest),8.59,
+4,data before the rising clock edge,-0.10,5
+4,data after the rising clock edge,1.56,5
+4,select low before the first rising edge,0.98,5
+4,select low after the last rising edge,1.17,10
+4,answer after the falling clock edge (earliest),7.91,
+4,answer after the falling clock edge (latest),8.69,
+5,data before the rising clock edge,-0.10,5
+5,data after the rising clock edge,1.56,5
+5,select low before the first rising edge,0.98,5
+5,select low after the last rising edge,1.17,10
+5,answer after the falling clock edge (earliest),7.81,
+5,answer after the falling clock edge (latest),8.59,
+6,data before the rising clock edge,-0.10,5
+6,data after the rising clock edge,1.56,5
+6,select low before the first rising edge,0.98,5
+6,select low after the last rising edge,1.17,10
+6,answer after the falling clock edge (earliest),7.81,
+6,answer after the falling clock edge (latest),8.59,
+7,data before the rising clock edge,-0.10,5
+7,data after the rising clock edge,1.56,5
+7,select low before the first rising edge,0.98,5
+7,select low after the last rising edge,1.17,10
+7,answer after the falling clock edge (earliest),7.81,
+7,answer after the falling clock edge (latest),8.59,
+8,data before the rising clock edge,-0.10,5
+8,data after the rising clock edge,1.56,5
+8,select low before the first rising edge,0.98,5
+8,select low after the last rising edge,1.17,10
+8,answer after the falling clock edge (earliest),7.81,
+8,answer after the falling clock edge (latest),8.59,
+9,data before the rising clock edge,-0.10,5
+9,data after the rising clock edge,1.56,5
+9,select low before the first rising edge,0.98,5
+9,select low after the last rising edge,1.17,10
+9,answer after the falling clock edge (earliest),7.81,
+9,answer after the falling clock edge (latest),8.59,
+10,data before the rising clock edge,-0.10,5
+10,data after the rising clock edge,1.56,5
+10,select low before the first rising edge,0.98,5
+10,select low after the last rising edge,1.17,10
+10,answer after the falling clock edge (earliest),7.91,
+10,answer after the falling clock edge (latest),8.69,
+11,data before the rising clock edge,-0.10,5
+11,data after the rising clock edge,1.56,5
+11,select low before the first rising edge,0.98,5
+11,select low after the last rising edge,1.17,10
+11,answer after the falling clock edge (earliest),7.81,
+11,answer after the falling clock edge (latest),8.59,
+12,data before the rising clock edge,-0.10,5
+12,data after the rising clock edge,1.56,5
+12,select low before the first rising edge,0.98,5
+12,select low after the last rising edge,1.17,10
+12,answer after the falling clock edge (earliest),7.81,
+12,answer after the falling clock edge (latest),8.59,
+13,data before the rising clock edge,0.00,5
+13,data after the rising clock edge,1.46,5
+13,select low before the first rising edge,1.07,5
+13,select low after the last rising edge,1.17,10
+13,answer after the falling clock edge (earliest),7.81,
+13,answer after the falling clock edge (latest),8.59,
+14,data before the rising clock edge,-0.10,5
+14,data after the rising clock edge,1.56,5
+14,select low before the first rising edge,0.98,5
+14,select low after the last rising edge,1.17,10
+14,answer after the falling clock edge (earliest),7.91,
+14,answer after the falling clock edge (latest),8.69,
+15,data before the rising clock edge,-0.10,5
+15,data after the rising clock edge,1.56,5
+15,select low before the first rising edge,0.98,5
+15,select low after the last rising edge,1.17,10
+15,answer after the falling clock edge (earliest),7.91,
+15,answer after the falling clock edge (latest),8.69,
+16,data before the rising clock edge,-0.10,5
+16,data after the rising clock edge,1.56,5
+16,select low before the first rising edge,0.98,5
+16,select low after the last rising edge,1.17,10
+16,answer after the falling clock edge (earliest),7.91,
+16,answer after the falling clock edge (latest),8.69,
+17,data before the rising clock edge,-0.10,5
+17,data after the rising clock edge,1.56,5
+17,select low before the first rising edge,0.88,5
+17,select low after the last rising edge,1.17,10
+17,answer after the falling clock edge (earliest),7.81,
+17,answer after the falling clock edge (latest),8.59,
+18,data before the rising clock edge,-0.10,5
+18,data after the rising clock edge,1.56,5
+18,select low before the first rising edge,0.98,5
+18,select low after the last rising edge,1.17,10
+18,answer after the falling clock edge (earliest),7.81,
+18,answer after the falling clock edge (latest),8.59,
+19,data before the rising clock edge,-0.10,5
+19,data after the rising clock edge,1.56,5
+19,select low before the first rising edge,0.98,5
+19,select low after the last rising edge,1.17,10
+19,answer after the falling clock edge (earliest),7.81,
+19,answer after the falling clock edge (latest),8.59,
+20,data before the rising clock edge,-0.10,5
+20,data after the rising clock edge,1.56,5
+20,select low before the first rising edge,0.98,5
+20,select low after the last rising edge,1.17,10
+20,answer after the falling clock edge (earliest),7.91,
+20,answer after the falling clock edge (latest),8.69,
