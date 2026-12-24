@@ -226,13 +226,12 @@ def main():
         name, i, rule, old, new = every[n]
         with table.open("a") as f:
             f.write(f"{n}\t{verdict}\t{by}\t{name}:{i + 1}\t{rule}\t{old.strip()}\t{new.strip()}\n")
-    with ThreadPoolExecutor(a.jobs) as pool:
-        whole = pool.submit(check, None, a.chip)     # if the design as it is fails, no verdict means anything
-        list(pool.map(one, sorted(wanted - done)))
-        verdict, by = whole.result()
+    verdict, by = check(None, a.chip)                # first: if the design as it is fails, no verdict means anything
     if verdict != "not caught":
-        sys.exit(f"the design as it is fails: {by}")
-    print("the design as it is passes")
+        sys.exit(f"the design as it is fails, so nothing was tried: {by}")
+    print("the design as it is passes", flush=True)
+    with ThreadPoolExecutor(a.jobs) as pool:
+        list(pool.map(one, sorted(wanted - done)))
     rows = [x.split("\t") for x in table.read_text().splitlines()]
     last = {r[0]: r[1] for r in rows}                # an error is tried again in the next run
     print({v: sum(x == v for x in last.values()) for v in ("caught", "not caught", "invalid", "error")})
