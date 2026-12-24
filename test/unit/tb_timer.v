@@ -10,11 +10,11 @@ module tb_timer;
   reg clk = 0, rst_n = 0, d = 0;
   wire edge_v, edge_val, blur;
   wire [7:0] ago;
-  wire [6:0] steps;
+ 
   localparam integer SL = (PS * 256 * 64 + 8333) / 16667;
   wire [9:0] step_len = SL;
   vn_timer #(.PS(PS)) dut (.clk(clk), .rst_n(rst_n), .d(d), .step_len(step_len), .edge_v(edge_v),
-                           .edge_val(edge_val), .ago(ago), .blur(blur), .steps(steps));
+                           .edge_val(edge_val), .ago(ago), .blur(blur));
   always #(TCK / 2.0) clk = ~clk;
 
   real at [0:8191]; reg lv [0:8191];

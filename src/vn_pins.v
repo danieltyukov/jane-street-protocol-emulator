@@ -84,8 +84,9 @@ module vn_pins #(parameter integer PS = 220) (
         used <= left + {1'd0, push};
         if (grant[g]) second <= h_two && !second;
       end
-    always @(posedge clk)
-      for (i = 0; i < DEPTH; i = i + 1)
+    always @(posedge clk or negedge rst_n)
+      if (!rst_n) for (i = 0; i < DEPTH; i = i + 1) q[i] <= 50'd0;
+      else for (i = 0; i < DEPTH; i = i + 1)
         if (push && left == i[1:0])   q[i] <= {act_time, act_mask, act_value, act_two, act_bit};
         else if (pop && i < DEPTH-1)  q[i] <= q[i < DEPTH-1 ? i + 1 : i];
   end endgenerate
@@ -124,8 +125,9 @@ module vn_pins #(parameter integer PS = 220) (
     always @(posedge clk or negedge rst_n)
       if (!rst_n) cnt <= 3'd0;
       else        cnt <= rest + {2'd0, in_v};
-    always @(posedge clk)
-      for (j = 0; j < 4; j = j + 1)
+    always @(posedge clk or negedge rst_n)
+      if (!rst_n) for (j = 0; j < 4; j = j + 1) f[j] <= 14'd0;
+      else for (j = 0; j < 4; j = j + 1)
         if (in_v && rest == j[2:0]) f[j] <= {shifted, in_val};
         else if (fire && j < 3)     f[j] <= f[j < 3 ? j + 1 : 3];
     vn_placer #(.PS(PS)) u_pl (.clk(clk), .rst_n(rst_n), .ev(fire), .val(f[0][0]), .frac(f[0][8:1]),

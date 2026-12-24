@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The simulated chip behind the same interface as the reference model (test/protocols/bench.py).
+
+Programs, words and flags go through the chip's own SPI port. Protocol pins are resolved the way a board does it: a
+pull-up, whatever the chip drives and whatever the device drives, with low winning.
+"""
+import cocotb
+from cocotb.clock import Clock
+from cocotb.simtime import get_sim_time
+from cocotb.triggers import First, ReadWrite, Timer
+from vernier.host import Host
+
+PERIOD = 16666                       # ps
+WRITE_HALF, READ_HALF = 2.05, 4.2    # half a period of the host's clock, in chip clocks
+
+
+class Chip:
+    grid = 0.25e-9 + 2e-12           # one step of the output delay line, and the simulator's resolution
+    latency = 12e-6                  # what a word costs the host
+
+    def __init__(self, dut):
+        self.dut, self.clock, self.tasks = dut, 60e6, []
+
+    async def open(self, prog, modes=None, skew=None, calibrate=False):
+        dut = self.dut
+        for t in self.tasks:
+            t.cancel()
+        dut.ena.value, dut.ui_in.value, dut.uio_in.value, dut.rst_n.value = 1, 4, 0xFF, 0
+        self.tasks = [cocotb.start_soon(Clock(dut.clk, PERIOD, unit="ps").start())]
+        await self._clocks(10.3)
+        dut.rst_n.value = 1
+        await self._clocks(10)
+        self.out, self.ext, self.watchers = [None] * 8, [None] * 8, []
+        self.wave = [[(self.now, 1)] for _ in range(8)]
+        self.tasks.append(cocotb.start_soon(self._pads()))
+        self.host = Host(self._frame)
+        self.words, self.queue = self.host.received, [[] for _ in range(4)]
+        await self.host.check()
+        self.calibration = await self.host.calibrate() if calibrate else None
+        for p in range(8):
+            await self.host.pin(p, (modes or {}).get(p, "pp"), (skew or {}).get(p, 0))
+        await self.host.load(prog)
+        self.wave = [[(self.now, self.wave[p][-1][1])] for p in range(8)]
+        await self.host.start(*prog.entry)
+        return self
+
+    # -- time, in 1/256 clock
+    @property
+    def now(self):
+        return get_sim_time("ps") * 256 / PERIOD
+
+    def units(self, seconds):
+        return seconds * self.clock * 256
+
+    async def _clocks(self, n):
+        await Timer(round(n * PERIOD), "ps")
+
+    # -- pins
+    def level(self, pin, time=None):
+        if time is None:
+            return self.wave[pin][-1][1]
+        return next((v for t, v in reversed(self.wave[pin]) if t <= time), self.wave[pin][0][1])
+
+    def watch(self, fn):
+        self.watchers.append(fn)
+
+    def drive(self, pin, value, time=None):
+        async def later():
+            wait = 0 if time is None else round((time - self.now) * PERIOD / 256)
+            await Timer(max(wait, 1), "ps")
+            self.ext[pin] = value
+            self._settle(pin)
+        self.tasks.append(cocotb.start_soon(later()))
+
+    async def _pads(self):
+        dut = self.dut
+        while True:
+            out, enable = int(dut.uio_out.value), int(dut.uio_oe.value)      # raises an error on X
+            for p in range(8):
+                self.out[p] = out >> p & 1 if enable >> p & 1 else None
+                self._settle(p)
+            await First(dut.uio_out.value_change, dut.uio_oe.value_change)
+            await ReadWrite()
+
+    def _settle(self, pin):
+        driven = [x for x in (self.out[pin], self.ext[pin]) if x is not None]
+        new = min(driven) if driven else 1
+        if new == self.wave[pin][-1][1]:
+            return
+        now = self.now
+        self.wave[pin].append((now, new))
+        self.dut.uio_in.value = sum(w[-1][1] << p for p, w in enumerate(self.wave))
+        for fn in self.watchers:
+            fn(self, now, pin, new)
+
+    # -- host
+    async def _frame(self, bits, count):
+        """SPI mode 0. A frame that writes may go twice as fast as one whose answer matters."""
+        half = WRITE_HALF if bits >> count - 1 & 1 else READ_HALF
+        got, ui = 0, self.dut.ui_in
+        ui.value = 0
+        await self._clocks(4)
+        for i in reversed(range(count)):
+            bit = bits >> i & 1
+            ui.value = bit << 1
+            await self._clocks(half)
+            got = got << 1 | int(self.dut.uo_out.value) & 1
+            ui.value = bit << 1 | 1
+            await self._clocks(half)
+        ui.value = 0
+        await self._clocks(half)
+        ui.value = 4
+        await self._clocks(5)
+        return got
+
+    def send(self, words, thread=0):
+        self.queue[thread].extend(words)
+
+    async def play(self, seconds, until=None):
+        end = self.now + self.units(seconds)
+        while self.now < end and not (until and until()):
+            waiting = [t for t in range(4) if self.queue[t]]
+            status = await self.host.poll()
+            if waiting and not status.mailbox_busy:
+                await self.host.write(0x80C + waiting[0], self.queue[waiting[0]].pop(0))
+            elif not waiting:
+                await self._clocks(30)
+
+    async def flags(self, thread=0):
+        f = await self.host.flags()
+        got = {name for name in ("late", "blur", "lost", "fault") if f[name] >> thread & 1}
+        return got | ({"close"} if f["close"] else set())

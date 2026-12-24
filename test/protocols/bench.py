@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+"""One interface to the reference model and to the simulated chip, so that every protocol is judged on both.
+
+A bench offers what the device models need (wave, level, watch, drive, units, in 1/256 clock) and what a host does
+(send words to a thread, look at the words that came back). The chip's version is test/chip.py.
+"""
+import pathlib
+import sys
+
+ROOT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "programs").is_dir())
+sys.path.insert(0, str(ROOT / "tools"))
+from vernier.asm import assemble  # noqa: E402
+from vernier.model import World  # noqa: E402
+
+
+def program(name, **settings):
+    """An example program with some of its .equ settings changed."""
+    path = ROOT / "programs" / f"{name}.s"
+    src = path.read_text() if path.exists() else name
+    for key, value in settings.items():
+        line = next(x for x in src.splitlines() if x.startswith(f".equ {key} "))
+        src = src.replace(line, f".equ {key} {value}")
+    return assemble(src)
+
+
+class ModelBench(World):
+    grid = 0.0                       # how far an edge may be from where it was asked for, in seconds
+    latency = 0.0                    # what a word costs the host, in seconds
+
+    def __init__(self, prog, modes=None, skew=None):
+        super().__init__(prog)
+        for pin, mode in (modes or {}).items():
+            self.mode[pin] = mode
+        for pin, s in (skew or {}).items():
+            self.skew[pin] = s
+        self.words = [[] for _ in range(4)]
+
+    @classmethod
+    async def open(cls, prog, **kw):
+        return cls(prog, **kw)
+
+    def send(self, words, thread=0):
+        self.mail[thread].extend(words)
+
+    def _collect(self):
+        while self.to_host:
+            thread, word = self.to_host.popleft()
+            self.words[thread].append(word)
+
+    async def play(self, seconds, until=None):
+        def done():
+            self._collect()
+            return bool(until and until())
+        self.run(seconds, until=done)
+        self._collect()
+
+    async def flags(self, thread=0):
+        return self.threads[thread].flags | ({"close"} if any(self.slips) else set())

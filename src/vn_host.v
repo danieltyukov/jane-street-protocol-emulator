@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Host port: an SPI target, mode 0, most significant bit first, at up to a quarter of the clock.
+// Host port: an SPI target, mode 0, most significant bit first. Writes at up to a quarter of the clock, reads at
+// up to an eighth, because MISO follows the falling edge of SCK three to four clocks later.
 //
 // A frame is 16 bits of header {write, 3'b0, address[11:0]}, then 32-bit words. A read has 8 idle bits between
 // header and data. In the memories the address counts up with every word; at a register it stays.
+// While the header goes in, the chip's status comes out, so a frame that stops after 16 bits is a quick poll.
 //   0x000 - 0x1ff program memory (reachable while at least one thread is stopped)
 //   0x400 - 0x4ff data memory
 //   0x800 - 0x81f registers, see docs/info.md
@@ -24,7 +26,8 @@ module vn_host (
     output reg         reg_we,
     output wire [4:0]  reg_addr,
     input  wire [31:0] reg_rdata,
-    output reg         reg_read        // a register has been read to its last bit
+    output reg         reg_read,       // a register has been read to its last bit
+    input  wire [15:0] status
 );
   reg [2:0] k;
   reg [1:0] m, c;
@@ -57,7 +60,7 @@ module vn_host (
       end
       if (mem_rvalid) buffer <= mem_rdata;
       if (idle) begin
-        head <= 1'b1; gap <= 1'b0; n <= 5'd0; miso <= 1'b0;
+        head <= 1'b1; gap <= 1'b0; n <= 5'd0; miso <= status[15]; out <= {status[14:0], 17'd0};
         if (!mem_we) mem_req <= 1'b0;
       end else if (rise) begin
         sh <= word[30:0];
@@ -74,9 +77,9 @@ module vn_host (
           if (!write && n == 5'd31) reg_read <= is_reg;
           if (!write && n == 5'd15) mem_req <= !is_reg;      // the next word, half a word early
         end
-      end else if (fall && !head && !gap && !write) begin
-        miso <= (n == 5'd0) ? load[31] : out[31];
-        out  <= (n == 5'd0) ? {load[30:0], 1'b0} : {out[30:0], 1'b0};
+      end else if (fall && (head || (!gap && !write))) begin
+        miso <= (n == 5'd0 && !head) ? load[31] : out[31];
+        out  <= (n == 5'd0 && !head) ? {load[30:0], 1'b0} : {out[30:0], 1'b0};
       end
     end
 endmodule

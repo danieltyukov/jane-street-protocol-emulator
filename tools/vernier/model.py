@@ -39,7 +39,7 @@ class Thread:
         self.next, self.todo, self.got, self.data, self.moves = 0, 0, 0, 0, False    # sampling
         self.rx_run, self.rx_last, self.rx_line, self.plan = 0, 1, 1, 0
         self.muted, self.popped, self.started = -1, -1, -1                         # clocks
-        self.msb = 0
+        self.msb, self.was_full = 0, -1
         self.seen_edge = (-1, 0, 1)                      # last edge of its timer: (clock, time, level)
         self.was = (-1, 0, 0)                            # sampler before the latest change: (clock, next, todo)
 
@@ -249,6 +249,8 @@ class World:
             return
         t.seen_edge = (self.cycle, when, level)
         if self.cycle <= t.muted:
+            if t.was_full == self.cycle:                 # it arrived together with `cfg timed`, at a full queue
+                t.flags.add("lost")
             return
         if t.cfg[3] >> 3 & 1 and t.running:
             if len(t.edges) >= DEPTH:
@@ -437,8 +439,10 @@ class World:
             idle = not t.todo
             if (i <= 2 or 4 <= i <= 7) and not (idle and not self._depth(t)) or (i == 3 or i >= 8) and not idle:
                 return None                                        # actions or samples still use the old value
+            t.was_timed = t.cfg[3]
             t.cfg[i] = v & {0: 0xFFFFFF, 1: 255, 2: 63, 3: 127, 4: 7, 5: 0xFFFFF, 6: 0xFFFFF, 7: 31, 10: 3, 11: 7}.get(i, M32)
             if i == 3:
+                t.was_full = self.cycle + 1 if t.was_timed >> 3 & 1 and len(t.edges) >= DEPTH else -1
                 t.edges.clear()
                 t.muted = self.cycle + MUTE
                 if not self.replay:
@@ -461,7 +465,7 @@ class World:
         elif name == "push":
             if len(self.to_host) >= DEPTH:
                 return None
-            self.to_host.append(a)
+            self.to_host.append((t.id, a))
         elif name == "pop":
             if not self.mail[t.id]:
                 return None

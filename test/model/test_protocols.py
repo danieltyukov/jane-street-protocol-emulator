@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+import asyncio
+
+import pytest
+from conftest import needs_sigrok
+from protocols import buses, uart
+from protocols.bench import ModelBench
+from protocols.devices import seconds, sigrok, uart_receive
+
+
+def run(scenario, *a, **kw):
+    return asyncio.run(scenario(ModelBench, *a, **kw))
+
+
+@pytest.mark.parametrize("baud", [9600, 115200, 921600, 3000000])
+def test_uart_transmit(baud):
+    run(uart.transmit, baud)
+
+
+@needs_sigrok
+def test_uart_transmit_sigrok(tmp_path):
+    got = sigrok(run(uart.transmit, 115200), dict(rx=0), "uart:baudrate=115200:rx=rx", "uart=rx-data", tmp_path)
+    assert [int(x, 16) for x in got] == list(uart.TEXT)
+
+
+@pytest.mark.parametrize("baud,error", [(115200, 0), (115200, 0.03), (115200, -0.03), (1000000, 0.02)])
+def test_uart_receive(baud, error):
+    run(uart.receive, baud, error)
+
+
+def test_judge_rejects_a_wrong_rate():
+    w = run(uart.transmit, 115200, b"UUUU")
+    with pytest.raises(AssertionError):
+        assert bytes(uart_receive(seconds(w, 0), 115200 * 1.12)[0]) == b"UUUU"
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+@pytest.mark.parametrize("rate", [1000000, 4000000, 15000000])
+def test_spi(mode, rate):
+    run(buses.spi, mode, rate)
+
+
+@needs_sigrok
+@pytest.mark.parametrize("mode", [0, 3])
+def test_spi_sigrok(tmp_path, mode):
+    got = sigrok(run(buses.spi, mode, 1000000), dict(clk=1, mosi=0, miso=2, cs=3),
+                 f"spi:clk=clk:mosi=mosi:miso=miso:cs=cs:cpol={mode >> 1}:cpha={mode & 1}", "spi=mosi-data", tmp_path)
+    assert [int(x, 16) for x in got] == buses.BYTES
+
+
+@pytest.mark.parametrize("stretch", [0.0, 5e-6])
+def test_i2c(stretch):
+    run(buses.i2c, stretch)
+
+
+def test_i2c_nobody_home():
+    run(buses.i2c_nobody_home)
+
+
+@needs_sigrok
+def test_i2c_sigrok(tmp_path):
+    got = sigrok(run(buses.i2c), dict(scl=0, sda=1), "i2c:scl=scl:sda=sda", "i2c=data-write:data-read", tmp_path)
+    assert [int(x.split()[-1], 16) for x in got] == [0x10, 0xDE, 0xAD, 0x10, 0xDE, 0xAD]

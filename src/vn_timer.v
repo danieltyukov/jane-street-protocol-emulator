@@ -23,8 +23,7 @@ module vn_timer #(parameter integer PS = 436) (
     output reg        edge_v,
     output reg        edge_val,
     output reg  [7:0] ago,
-    output reg        blur,
-    output reg  [6:0] steps        // the same distance in raw steps, for calibration
+    output reg        blur
 );
   wire [63:0] tap;
   vn_taps #(.PS(PS), .WIDE(1)) u_taps (.a(d), .tap(tap));
@@ -70,7 +69,7 @@ module vn_timer #(parameter integer PS = 436) (
       s0 <= 64'd0; s1 <= 64'd0;
       full <= 8'hff; part <= 24'd0; now3 <= 1'b0; was3 <= 1'b0;
       n4 <= 7'd64; now4 <= 1'b0; was4 <= 1'b0;
-      edge_v <= 1'b0; edge_val <= 1'b0; ago <= 8'd0; blur <= 1'b0; steps <= 7'd0;
+      edge_v <= 1'b0; edge_val <= 1'b0; ago <= 8'd0; blur <= 1'b0;
     end else begin
       s0 <= tap;
       s1 <= s0;
@@ -87,7 +86,6 @@ module vn_timer #(parameter integer PS = 436) (
       edge_v   <= now4 != was4;
       edge_val <= now4;
       ago      <= (units > 11'd255) ? 8'd255 : units[7:0];
-      steps    <= n4;
       // No change at tap 0, yet a boundary well inside the last clock. The margin of 24/256 clock keeps an
       // edge already reported in the previous sample from counting as one.
       blur     <= (now4 == was4) && !n4[6] && (units < 11'd232);

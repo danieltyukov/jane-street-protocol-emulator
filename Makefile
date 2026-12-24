@@ -4,6 +4,8 @@ CMOS5L_PDK_ROOT ?= $(HOME)/.local/share/pdk/tt-cmos5l
 override PDK_ROOT := $(CMOS5L_PDK_ROOT)
 override PDK := ihp-sg13cmos5l
 VERILATOR ?= verilator
+# The simulation model of the delay lines has delays, which is all that the two exceptions are about.
+LINT      = $(VERILATOR) --lint-only -Wall -Wno-DECLFILENAME -Wno-STMTDLY -Wno-MULTIDRIVEN --timing --top-module tt_um_danieltyukov_protocol_emulator
 PY       := $(CURDIR)/.venv/bin/python
 SOURCES  := $(shell sed -n 's/^    - "\(.*\)"/src\/\1/p' info.yaml)
 # A mapped netlist from another run can be tested with NETLIST=path/to/file.v
@@ -14,15 +16,16 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit model test synth test-gl docs clean
+.PHONY: setup check lint unit model lockstep test synth test-gl docs clean
 
 setup:
 	./scripts/setup.sh
 
-check: lint unit model test synth test-gl
+check: lint unit model lockstep test synth test-gl
 
 lint:
-	$(VERILATOR) --lint-only -Wall -Wno-DECLFILENAME $(SOURCES)
+	$(LINT) $(SOURCES)
+	$(LINT) -DVN_CMOS5L $(SOURCES) test/delay_cells.v test/lint_cells.v
 
 unit:
 	./test/unit/run.sh
@@ -30,6 +33,11 @@ unit:
 # Protocol programs on the reference model, judged by device models and by sigrok if it is installed.
 model:
 	$(PY) -m pytest -q test/model
+
+# Random programs on the chip and on the reference model, compared instruction by instruction and edge by edge.
+SEEDS ?= 24
+lockstep:
+	$(PY) test/lockstep/run.py --seeds $(SEEDS) --cycles 3000 --jobs 4
 
 # Each simulation gets its own copy of test/, so they can run at the same time.
 define simulate

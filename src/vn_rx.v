@@ -68,8 +68,9 @@ module vn_rx (
       if (flush)             mute <= 3'd5;
       else if (mute != 3'd0) mute <= mute - 3'd1;
     end
-  always @(posedge clk)
-    for (i = 0; i < DEPTH; i = i + 1)
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) for (i = 0; i < DEPTH; i = i + 1) q[i] <= 33'd0;
+    else for (i = 0; i < DEPTH; i = i + 1)
       if (take && left == i[2:0])         q[i] <= {tm_level, when};
       else if (edge_pop && i < DEPTH - 1) q[i] <= q[i < DEPTH - 1 ? i + 1 : i];
 

@@ -110,12 +110,15 @@ module vn_core #(parameter integer LEAD = 10) (
   assign imem_addr = pc[f_t];
   assign imem_busy = running[f_t];
   reg  [31:0] ir, x_ir, x_a, x_b;
-  always @(posedge clk) begin
-    ir   <= imem_word;
-    x_ir <= ir;
-    x_a  <= regs[{r_t, ir[23:21]}];
-    x_b  <= regs[{r_t, ir[20:18]}];
-  end
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin
+      ir <= 32'd0; x_ir <= 32'd0; x_a <= 32'd0; x_b <= 32'd0;
+    end else begin
+      ir   <= imem_word;
+      x_ir <= ir;
+      x_a  <= regs[{r_t, ir[23:21]}];
+      x_b  <= regs[{r_t, ir[20:18]}];
+    end
 
   // ---- execute
   wire [1:0]  t   = now[1:0];
@@ -306,7 +309,7 @@ module vn_core #(parameter integer LEAD = 10) (
   reg  [31:0] hist;                              // pins at now - SEEN - 1 .. - 4
   wire [7:0]  in_level = (age == 24'd0) ? pins : (age == 24'd1) ? hist[7:0] : (age == 24'd2) ? hist[15:8]
                        : (age == 24'd3) ? hist[23:16] : hist[31:24];
-  always @(posedge clk) hist <= {hist[23:0], pins};
+  always @(posedge clk or negedge rst_n) if (!rst_n) hist <= 32'd0; else hist <= {hist[23:0], pins};
 
   // data memory; the word read arrives a clock later, while another thread executes
   assign dmem_en    = go && (op == LD || op == ST) && !(op == LD && sum[8]);
@@ -325,11 +328,13 @@ module vn_core #(parameter integer LEAD = 10) (
   assign push_data = x_a;
   assign mail_take = go && (op == POP);
 
-  integer i;
-  always @(posedge clk) begin
-    if (w_en) regs[{t, rd}] <= w_d;
-    if (ld_v) regs[ld_r] <= ld_crc ? c_crc[ld_r[4:3]] : dmem_rdata;
-  end
+  integer i, w;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) for (w = 0; w < 32; w = w + 1) regs[w] <= 32'd0;
+    else begin
+      if (w_en) regs[{t, rd}] <= w_d;
+      if (ld_v) regs[ld_r] <= ld_crc ? c_crc[ld_r[4:3]] : dmem_rdata;
+    end
 
   function [31:0] crc_next(input [31:0] c, input [31:0] poly, input d);
     crc_next = {c[30:0], 1'b0} ^ ((c[31] ^ d) ? poly : 32'd0);
