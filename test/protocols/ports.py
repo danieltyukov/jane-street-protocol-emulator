@@ -1,7 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Debug ports and serial buses. Each judge follows the public description named above it and sees only the wire."""
 from protocols.bench import program
-from protocols.drawn import crc, little
+from protocols.drawn import crc, little, pulses
+
+
+async def ask(w, words, count, seconds=3e-3):
+    """Sends words to thread 0 and returns those that come back, of which there must be so many."""
+    seen = len(w.words[0])
+    w.send(words)
+    await w.play(seconds + (len(words) + count) * w.latency, until=lambda: len(w.words[0]) >= seen + count)
+    assert len(w.words[0]) == seen + count, f"{len(w.words[0]) - seen} words came back, not {count}"
+    return w.words[0][seen:]
 
 
 class Uart:
@@ -292,6 +301,363 @@ async def dshot(bench, rate, both=False):
     return w
 
 
+# -- UPDI: https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny417-814-816-817-DataSheet-DS40002288A.pdf, chapter 33 and
+#    table 36-36. The signature 1e 92 20 of the ATtiny417 is in its table 6-4, the revision 2 of UPDI in register STATUSA
+
+class UpdiTarget:
+    """An AVR's debug port: off until it is woken up, then it carries out instructions, and after an error it does nothing
+    until a BREAK. It answers after its guard time, 1 % faster than it was asked."""
+    GUARD = (128, 64, 32, 16, 8, 4, 2)
+
+    def __init__(self, w, memory, baud):
+        self.w, self.memory, self.bit, self.on, self.ready, self.log = w, dict(memory), 1 / baud, False, None, []
+        self.registers, self.breaks, self.free = {0: 0x20, 1: 0, 2: 0}, 0, 0
+        self.port = Uart(w, 0, baud, self.byte, parity=0, stops=2, breaks=self.broke)
+        self.port.deaf = 1 << 60                                            # does not listen yet
+        self.reset()
+        w.watch(self.edge)
+
+    def reset(self):
+        self.code, self.data, self.repeat, self.again, self.pointer, self.failed = None, b"", 0, 0, 0, False
+        self.synched = False
+
+    def edge(self, w, t, pin, level):
+        if pin or self.on:
+            return
+        if self.ready is None and not level:                                # holds the wire while its clock starts
+            self.ready = t + w.units(80e-6)
+            w.drive(0, 0, t + w.units(50e-9))
+            w.drive(0, None, self.ready)
+        elif not level:
+            assert 200 <= (t - self.ready) / w.units(1e-6) <= 14000, "time until the first SYNCH"
+            self.on, self.port.deaf = True, t
+            self.port.edge(w, t, pin, level)
+
+    def broke(self, begin, end):
+        assert end - begin >= 12 * self.port.bit, "a BREAK has at least 12 bits"
+        self.breaks += 1
+        error = self.registers[1]
+        self.reset()
+        self.registers = {0: 0x20, 1: error, 2: 0}
+
+    def byte(self, value, begin, end):
+        if self.failed:
+            return
+        assert begin - self.free >= self.port.bit, "rest before the direction changes"
+        if not self.synched:
+            self.synched, self.code, self.data = value == 0x55, None, b""
+            if not self.synched:                                            # it cannot tell the bit rate
+                self.failed, self.registers[1] = True, 4
+            return
+        if self.code is None:
+            self.code, self.start = value, True
+            self.again, self.repeat = self.repeat, 0
+        else:
+            self.data += bytes([value])
+        self.run(end)
+
+    def run(self, t):
+        code, data, group = self.code, self.data, self.code >> 5
+        wide, size = (code >> 2 & 3) + 1, (code & 3) + 1
+        number = int.from_bytes(data, "little")
+        if group == 5:                                                      # REPEAT
+            if data:
+                self.repeat, self.synched = number, False
+        elif group == 4:                                                    # LDCS
+            self.answer(t, bytes([self.registers[code & 15]]))
+            self.registers[1] = 0 if code & 15 == 1 else self.registers[1]
+            self.synched = False
+        elif group == 6:                                                    # STCS
+            if data:
+                self.registers[code & 15], self.synched = number, False
+        elif group == 0:                                                    # LDS
+            if len(data) == wide:
+                self.answer(t, bytes(self.memory.get(number + i, 0xFF) for i in range(size)))
+                self.synched = False
+        elif group == 2:                                                    # STS: the address, then the data
+            if len(data) == wide:
+                self.answer(t, b"\x40")
+            elif len(data) == wide + size:
+                self.store(int.from_bytes(data[:wide], "little"), data[wide:])
+                self.answer(t, b"\x40")
+                self.synched = False
+        elif group == 3 and code & 8:                                       # ST to the pointer
+            if len(data) == size:
+                self.pointer, self.synched = number, False
+                self.answer(t, b"\x40")
+        elif group == 3:                                                    # ST through the pointer
+            if len(data) == size:
+                self.store(self.pointer, data)
+                self.pointer += size * (code >> 2 & 1)
+                self.answer(t, b"\x40")
+                self.data, self.again, self.synched = b"", self.again - 1, self.again > 0
+        else:                                                               # LD through the pointer, all in one go
+            assert group == 1 and code & 12 == 4
+            size *= self.again + 1
+            self.answer(t, bytes(self.memory.get(self.pointer + i, 0xFF) for i in range(size)))
+            self.pointer, self.synched = self.pointer + size, False
+
+    def store(self, address, data):
+        self.memory.update({address + i: b for i, b in enumerate(data)})
+        self.log.append((address, bytes(data)))
+
+    def answer(self, t, data):
+        real = self.port.bit
+        self.port.bit = self.w.units(self.bit / 1.01)
+        self.free = self.port.say(data, t + self.GUARD[self.registers[2] & 7] * real)
+        self.port.bit = real
+
+
+async def updi(bench):
+    # two BREAKs of 24.6 ms on the model, short ones on the simulated chip
+    w = await bench.open(program("updi", **({"BREAK": "60us"} if bench.grid else {})), modes={0: "od"})
+    avr = UpdiTarget(w, {0x1100: 0x1E, 0x1101: 0x92, 0x1102: 0x20}, 225000)
+    SYNCH, WAKE, BREAKS = 1 << 13, 1 << 14, 1 << 15
+    say = lambda data, count=0, flags=SYNCH: [len(data) | count << 8 | flags] + little(bytes(data))
+
+    async def expect(words, answer):
+        assert await ask(w, words, len(answer), 60e-3 if words[0] & BREAKS else 3e-3) == answer
+
+    await expect(say([0x80], 1, SYNCH | WAKE), [0x20])                         # LDCS STATUSA: revision 2
+    # STCS CTRLA: only two bits of guard time from now on. Then ST pointer; REPEAT, three times; and LD *(pointer++): the signature
+    await expect(say([0xC2, 6]) + say([0x69, 0x00, 0x11], 1), [0x40])
+    await expect(say([0xA0, 2]) + say([0x24], 3), [0x1E, 0x92, 0x20])
+    await expect(say([0x44, 0x07, 0x3F], 1) + say([0xA7], 1, 0), [0x40, 0x40]) # STS: the address, and the data
+    await expect(say([0x04, 0x07, 0x3F], 1), [0xA7])                           # LDS
+    await expect(say([0x69, 0x10, 0x3F], 1), [0x40])
+    await expect(say([0xA0, 1]) + say([0x64, 0xFF], 1), [0x40])                # a block of two: REPEAT, ST *(pointer++)
+    await expect(say([0x01], 1, 0), [0x40])
+    assert avr.log == [(0x3F07, b"\xa7"), (0x3F10, b"\xff"), (0x3F11, b"\x01")]
+    avr.port.wrong = 1
+    await expect(say([0x04, 0x07, 0x3F], 1), [0x1A7])                          # an answer with a wrong parity bit
+    avr.port.wrong = 0
+    await expect(say([0x04, 0x07, 0x3F], 1, 0), [0x200])                       # no SYNCH: the chip stops listening
+    await expect(say([0x80], 1), [0x200])
+    await expect(say([0x81], 1, SYNCH | BREAKS), [0x04])                       # LDCS STATUSB says why
+    await expect(say([0x81], 1), [0x00])
+    assert avr.breaks == 2 and not await w.flags()
+    return w
+
+
+async def updi_nobody(bench):
+    w = await bench.open(program("updi"), modes={0: "od"})
+    w.send([1 | 1 << 8 | 3 << 13, 0x80])
+    await w.play(1e-3 + 3 * w.latency, until=lambda: w.words[0])
+    (_, low, _), = pulses(w, 0)
+    assert 0.2e-6 <= low <= 1e-6, "the wake-up pulse, here not lengthened by a chip"
+    assert w.words[0] == [0x200] and not await w.flags()
+    return w
+
+
+# -- SWIO, the debug port of the CH32V003: QingKeV2 Microprocessor Debug Manual, chapter 2 and table 3-1,
+#    https://www.wch-ic.com/downloads/QingKeV2_Processor_Manual_PDF.html. The word 0x5aa50400 is the example of its section 2.4
+
+class SwioTarget:
+    """The port of a chip whose clock T is 2 % off. Takes every pulse for what the manual says and objects to all others."""
+
+    def __init__(self, w, registers):
+        self.w, self.registers, self.T, self.bits, self.log = w, registers, w.units(125e-9 * 1.02), None, []
+        self.fell = self.rose = self.packet = 0
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        if level:
+            low, self.rose = (t - self.fell) / self.T, t
+            if low >= 256:
+                self.registers[0x7C], self.registers["shadow"], self.bits = 0x00010001, 0, []
+            elif self.bits is not None:
+                assert 1 <= low <= 4 or 6 <= low <= 64, f"low for {low:.1f} T is neither 1 nor 0"
+                self.bits.append(int(low <= 4))
+                self.look(t)
+            return
+        high, self.fell = (t - self.rose) / self.T, t
+        if self.bits:                                                       # inside a packet
+            assert 1 <= high <= 16, f"high for {high:.1f} T between two bits"
+            if len(self.bits) >= 9 and not self.bits[8] and self.output and len(self.bits) < 41:
+                if not self.sending >> 40 - len(self.bits) & 1:
+                    w.drive(0, 0, t)
+                    w.drive(0, None, t + w.units(6.2 * 125e-9 * 1.02))
+
+    @property
+    def output(self):
+        return self.registers[0x7C] >> 10 & 1
+
+    def look(self, t):
+        self.packet += 1
+        packet = self.packet
+        self.w.later(t + self.w.units(18 * 125e-9 * 1.02), lambda *_: self.stop() if packet == self.packet else None)
+        if len(self.bits) == 9:
+            self.address = int("".join(map(str, self.bits[1:8])), 2)
+            self.sending = self.registers.get(self.address, 0)
+
+    def stop(self):
+        """High for 18 T."""
+        bits, self.bits = self.bits, []
+        assert bits[0] and len(bits) == 41, "a packet has 41 bits, or a parity bit as well, which nobody sends here"
+        if bits[8]:
+            value = int("".join(map(str, bits[9:])), 2)
+            self.log.append((self.address, value))
+            if self.address == 0x7E and value >> 16 == 0x5AA5:
+                self.registers["shadow"] = value
+            elif self.address == 0x7D and value >> 16 == 0x5AA5:            # takes over the bits that are set in both
+                self.registers[0x7C] |= value & self.registers["shadow"] & 0x400
+            elif self.address != 0x11:
+                self.registers[self.address] = value
+
+
+async def ch32_swio(bench):
+    w = await bench.open(program("ch32_swio"), modes={0: "od"})
+    chip = SwioTarget(w, {0x11: 0x000C0382, 0x7C: 0})
+    words = [0x100, 0x7C, 0xFE, 0x5AA50400, 0xFD, 0x5AA50400, 0x7C, 0x90, 1, 0x84, 0xDEADBEEF, 0x04, 0x11, 0x91, 5, 0x11]
+    w.send(words)
+    await w.play(1.5e-3 + len(words) * w.latency, until=lambda: len(w.words[0]) == 5)
+    assert w.words[0] == [0xFFFFFFFF, 0x00010401, 0xDEADBEEF, 0x000C0382, 0x000C0382]
+    assert chip.log == [(0x7E, 0x5AA50400), (0x7D, 0x5AA50400), (0x10, 1), (0x04, 0xDEADBEEF), (0x11, 5)]
+    await w.play(5e-6)
+    assert not await w.flags()
+    return w
+
+
+# -- C2: "C2 Interface", revision 1.1, and application note AN127, revision 1.1, both of Silicon Laboratories, which gives them out no
+#    more to everyone. Read at http://ultimaweb.free.fr/Projet%20Co/Documentation/Appnotes/ as C2specRev1_1.pdf and an127rev1_1.pdf.
+#    From them: the device identity 0x04 of the C8051F30x, and the start of a flash read: keys 02 01, command 06, answer 0d
+
+class C2Target:
+    """A chip whose own program holds the data pin low outside of frames. It shows the wrong bit until 20 ns after the clock,
+    the most that the specification allows, and it is slow to answer: `waits` bits. Its register 0x20 is made up."""
+
+    def __init__(self, w):
+        self.w, self.waits, self.resets, self.flash = w, 2, 0, bytes(range(0x40, 0x80))
+        self.last = self.fell = self.rose = self.ready = self.busy = 0      # times: last change of data, clock edges and so on
+        self.registers, self.clock = {0x00: 0x04, 0x01: 0x03, 0x20: 0x12345678}, 2
+        self.reset()
+        w.drive(0, 0)
+        w.watch(self.edge)
+
+    def reset(self):
+        self.address, self.bits, self.out, self.keys, self.command, self.answers = 0, None, None, [], [], []
+
+    def edge(self, w, t, pin, level):
+        ns = lambda t: t / w.units(1e-6) * 1000
+        if pin == 0:
+            self.last = t
+        elif pin == 1 and level:
+            assert w.ext[0] is None, "both ends drive the data line"
+        elif pin == self.clock and not level:
+            assert ns(t - self.rose) >= 20, "tCH"
+            self.fell = t
+        elif pin == self.clock:
+            low, self.rose = ns(t - self.fell), t
+            if low >= 20000:
+                self.reset()
+                self.resets, self.ready = self.resets + 1, t + w.units(2e-6)
+                w.drive(0, 0, t)
+            else:
+                assert 20 <= low <= 5000, "tCL"
+                self.strobe(t)
+
+    def strobe(self, t):
+        w, mine = self.w, self.w.level(1)
+        if self.bits is None:                                               # START
+            assert self.fell >= self.ready, "tSD"
+            assert not mine, "the programmer drives the data line during START"
+            self.bits, self.out = [], None
+            w.drive(0, None, t)
+        elif self.out is None:
+            assert mine and t - self.last >= w.units(10e-9), "tDS"
+            w.later(t + w.units(10e-9), lambda now: self.hold(t))
+            self.bits.append(w.level(0, t))
+            self.out = self.decode(t, sum(b << i for i, b in enumerate(self.bits)), len(self.bits))
+        else:
+            assert not mine, "the programmer drives the data line in the chip's turn or during STOP"
+            if self.out:
+                bit = self.out.pop(0)
+                w.drive(0, 1 - bit, t)
+                w.drive(0, bit, t + w.units(20e-9))
+            else:                                                           # STOP
+                self.bits = None
+                w.drive(0, 0, t)
+
+    def hold(self, t):
+        assert self.last <= t, "tDH"
+
+    def decode(self, t, value, n):
+        """What the chip says once it has all bits of a frame."""
+        lowest = lambda v, n: [v >> i & 1 for i in range(n)]
+        size = 8 * ((value >> 2 & 3) + 1)
+        if value & 3 == 3 and n == 10:
+            self.address = value >> 2
+            return []
+        if value & 3 == 2 and n == 2:                                       # InBusy and OutReady
+            return lowest((t < self.busy) << 1 | (t >= self.busy and bool(self.answers)), 8)
+        if value & 3 == 1 and n == 4 + size:
+            self.write(t, value >> 4)
+            return [0] * self.waits + [1]
+        if n == 4 and value & 3 == 0:
+            data = self.answers.pop(0) if self.address == 0xB4 else self.registers[self.address]
+            return [0] * self.waits + [1] + lowest(data, size)
+
+    def write(self, t, value):
+        if self.address == 0x02:
+            self.keys.append(value)
+        elif self.address == 0xB4 and self.keys == [2, 1]:                  # flash block read: 06, address, length
+            self.command.append(value)
+            self.busy = t + self.w.units(8e-6)
+            if self.command == [6]:
+                self.answers = [0x0D]
+            elif len(self.command) == 4:
+                at = self.command[1] << 8 | self.command[2]
+                self.answers, self.command = [0x0D, *self.flash[at:at + self.command[3]]], []
+        else:
+            self.registers[self.address] = value
+
+
+async def c2(bench):
+    w = await bench.open(program("c2"), modes={0: "tri"}, low=[1])
+    chip = C2Target(w)
+    READ, WRITE, STATUS, SELECT, RESET = 0, 1, 2, lambda address: 3 | address << 2, 1 << 31
+
+    async def poll(mask, wanted):
+        for _ in range(9):
+            if (await ask(w, [STATUS], 1))[0] & mask == wanted:
+                return
+        raise AssertionError("the chip stays busy")
+
+    async def put(value):                                                   # the hand-shake of AN127
+        assert await ask(w, [WRITE, value], 1) == [1]
+        await poll(2, 0)
+
+    async def take():
+        await poll(1, 1)
+        ready, value = await ask(w, [READ], 2)
+        return value
+
+    assert await ask(w, [RESET, READ], 2) == [1, 0x04]                      # after a reset the address is that of the identity
+    assert await ask(w, [SELECT(1), READ], 2) == [1, 0x03]
+    assert await ask(w, [SELECT(0x20), READ | 3 << 2, READ | 1 << 2], 4) == [1, 0x12345678, 1, 0x5678]
+    assert await ask(w, [WRITE | 1 << 2, 0xBEEF, READ | 1 << 2, WRITE | 3 << 2, 0x89ABCDEF], 4) == [1, 1, 0xBEEF, 1]
+    assert chip.registers[0x20] == 0x89ABCDEF
+    chip.waits = 0
+    assert await ask(w, [SELECT(2), WRITE, 2, WRITE, 1], 2) == [1, 1]       # the keys. A real chip then wants 20 ms
+    w.send([SELECT(0xB4)])
+    await put(6)
+    assert await take() == 0x0D
+    for value in (0x00, 0x12, 3):
+        await put(value)
+    assert [await take() for _ in range(4)] == [0x0D, 0x52, 0x53, 0x54]
+    chip.waits = 1 << 20                                                    # a chip that never gets ready
+    assert await ask(w, [WRITE, 9], 1) == [0]
+    chip.waits = 5
+    assert await ask(w, [RESET, READ], 2) == [1, 0x04]
+    await w.play(3e-6)
+    assert chip.resets == 2 and not await w.flags()
+    return w
+
+
 CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12,
+         "updi": updi, "ch32_swio": ch32_swio, "c2": c2,
+         "updi_nobody": updi_nobody,
          "dshot": lambda bench: dshot(bench, 600000), "dshot_bidirectional": lambda bench: dshot(bench, 600000, True),
          "dshot300_bidirectional": lambda bench: dshot(bench, 300000, True)}
