@@ -181,6 +181,33 @@ async def word_stays(dut):
 
 
 @cocotb.test()
+async def words_not_counted(dut):
+    """A frame takes no more words than the status in front of it has counted, also when the next one arrives in between."""
+    w = await Chip(dut).open(assemble("""
+        li   r0, 0x100
+next:   pop  r1
+        push r0
+        add  r0, r0, 1
+        sync 32clk
+        adv  1250clk
+        wait 0
+        push r0
+        add  r0, r0, 1
+        beq  r0, r0, next"""))
+    h, first = w.host, 0x100
+    for ask in (2, 3, 4):
+        await h.write(MAIL, 0)
+        await w._clocks(600)
+        assert (await h.status()).words == 1
+        got = await h.read(FIFO, ask)                       # the next word comes while this one leaves
+        assert got[0] == first and (await h.status()).words == 1, f"asked for {ask}"
+        assert await h.read(FIFO) == first + 1
+        assert (await h.status()).words == 0
+        assert (await h.read(FIFO, 2)) and (await h.status()).words == 0
+        first += 2
+
+
+@cocotb.test()
 async def status_word(dut):
     """Every bit of the status, and the output pin that shows the same, before and after what it reports."""
     prog = assemble("""
