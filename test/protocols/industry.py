@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Vehicles, machines and measuring instruments. Each judge follows the public description named above it and sees only the wire."""
+from datetime import datetime, timedelta
+
 from protocols.bench import program
 from protocols.devices import level_at
 from protocols.drawn import big, little, pulses
@@ -1074,8 +1076,106 @@ async def knx(bench):
     return w
 
 
+# -- IRIG-B: IRIG Standard 200-04, 3.2 for frames and markers, table 6-5 for the bits, table 6-8 for the pulses,
+#    https://www.irigb.com/pdf/wp-irig-200-04.pdf. Its figure 6-2 draws a whole frame, day 173 of 2003 at 21:18:42: here pulse by pulse,
+#    P for 8 ms, 1 for 5 ms and 0 for 2 ms, from the reference marker on
+
+IRIG_FIGURE = ("P01000001P 000101000P 100000100P 110001110P 100000000P "
+               "110000000P 000000000P 000000000P 010011011P 101010010P").replace(" ", "")
+
+
+def irig_fields(when, control=0):
+    """The bits between the markers of a frame, first bit lowest."""
+    bcd = lambda n: n % 10 | n // 10 << 5
+    day, seconds = when.timetuple().tm_yday, when.hour * 3600 + when.minute * 60 + when.second
+    return [bcd(when.second), bcd(when.minute), bcd(when.hour), bcd(day % 100), day // 100, bcd(when.year % 100),
+            control & 511, control >> 9, seconds & 511, seconds >> 9]
+
+
+def irig_frame(when, control=0):
+    tenths = [f"{field:09b}"[::-1] + "P" for field in irig_fields(when, control)]
+    return "P" + tenths[0][:8] + "P" + "".join(tenths[1:])
+
+
+class IrigClock:
+    """Gives the edges of a clock and reads the frames that belong to them."""
+
+    def __init__(self, w, bit):
+        self.w, self.bit, self.seconds = w, bit, []
+        w.drive(1, 0)
+
+    def tick(self, t, wire=True):
+        """A second begins at t. wire: whether the chip gets to see it."""
+        self.seconds.append(t / self.w.units(1))
+        if wire:
+            self.w.drive(1, 1, t)
+            self.w.drive(1, 0, t + self.w.units(20 * self.bit))
+
+    def frame(self, k, late, count=100):
+        """The pulses of second k. late: how much after the edge they may begin."""
+        pulses = [p for p in highs(self.w, 0) if 0 <= p[0] - self.seconds[k] < (count - 0.5) * self.bit]
+        assert len(pulses) == count, "100 pulses in a second"
+        assert 0 < pulses[0][0] - self.seconds[k] < late, "on time"
+        text = ""
+        for i, (rise, end) in enumerate(pulses):
+            assert abs(rise - pulses[0][0] - i * self.bit) < 0.001 * self.bit + 2 * self.w.grid, "a pulse every 10 ms"
+            width = (end - rise) / self.bit
+            kind = min((0.2, 0.5, 0.8), key=lambda wanted: abs(width - wanted))
+            assert abs(width - kind) < 0.001 + 2 * self.w.grid / self.bit, "2, 5 or 8 ms"
+            text += {0.2: "0", 0.5: "1", 0.8: "P"}[kind]
+        return text
+
+
+async def irig_start(bench, bit, when):
+    w = await bench.open(program("irig_b", BIT=f"{bit * 1e6:.0f}us"), modes={1: "in"}, low=[1])
+    clock = IrigClock(w, bit)
+    w.send(irig_fields(when))
+    await w.play(5e-6 + 11 * w.latency)
+    return w, clock, w.now + w.units(1e-6)
+
+
+async def irig_b(bench, bit=10e-6):
+    """A thousand times as fast, so that a frame lasts a millisecond. The model also sends the first 21 pulses at the true rate."""
+    step, late, drawn = timedelta(seconds=1), 2.1e-6, datetime(2003, 6, 22, 21, 18, 42)
+    assert irig_frame(drawn) == IRIG_FIGURE
+    if not bench.grid:
+        w, clock, start = await irig_start(bench, 10e-3, drawn)
+        clock.tick(start)
+        await w.play(0.22)
+        assert clock.frame(0, late, 21) == IRIG_FIGURE[:21]
+    w, clock, start = await irig_start(bench, bit, drawn)
+    at = lambda k: start + w.units(k * 100 * bit * 1.00005)            # the clock runs 50 ppm slower than the chip
+    reach = lambda k: w.play((at(k) - w.now) / w.units(1))
+    # one edge is missing, and in the middle of that second the host sets another time and control bits
+    for k in range(5 if bench.grid else 41):
+        clock.tick(at(k), k != 2 and k < 35)
+    await reach(2.5)
+    await w.store(irig_fields(datetime(2004, 12, 31, 23, 59, 58), 0x2A5A5))
+    await reach(5.01)
+    assert clock.frame(0, late) == IRIG_FIGURE, "as drawn in the standard"
+    assert clock.frame(1, late) == irig_frame(drawn + step)
+    clock.frame(2, late + 0.01 * bit)
+    assert clock.frame(3, late) == irig_frame(datetime(2004, 12, 31, 23, 59, 59), 0x2A5A5)
+    assert clock.frame(4, late) == irig_frame(datetime(2005, 1, 1), 0x2A5A5)
+    if not bench.grid:                                                 # every kind of carry, each with a time set two seconds before
+        times = [datetime(*day, 23, 59, 59) for day in ((2003, 12, 31), (2004, 12, 30), (2099, 12, 31), (2026, 4, 9), (2026, 7, 18))]
+        times += [datetime(2026, 1, 1, *t) for t in ((9, 59, 59), (19, 59, 59), (0, 8, 31), (12, 34, 9), (18, 12, 15))]
+        for n, when in enumerate(times):
+            k = 5 + 3 * n
+            await reach(k + 0.5)
+            await w.store(irig_fields(when - step))
+            await reach(k + 3.01)
+            assert clock.frame(k + 1, late) == irig_frame(when), when
+            assert clock.frame(k + 2, late) == irig_frame(when + step), when
+        await reach(41.01)                                             # the clock is gone, which must not add up
+        for k in range(35, 41):
+            assert clock.frame(k, late + 0.01 * bit) == irig_frame(when + (k - 33) * step)
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
          "hdlc": hdlc, "van": van, "can_fd": can_fd,
-         "mbus_meter": mbus_meter, "mbus": mbus, "mil1553": mil1553, "knx": knx}
+         "mbus_meter": mbus_meter, "mbus": mbus, "mil1553": mil1553, "knx": knx, "irig_b": irig_b}
