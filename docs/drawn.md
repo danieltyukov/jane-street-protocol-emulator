@@ -25,4 +25,12 @@ They were committed before the lot was drawn.
 
 ## The result
 
-Not drawn yet.
+Round 35111172 is `bd2a1f9a8ba6f680046d8ae2b4cc5c780a0abdba7f37484b25a2d6ea9ab383dd`, which draws:
+
+1. PJON
+2. GameCube and N64 controller
+3. SMBus with packet error checking
+4. SDQ
+5. Luos
+
+None of them has been tried yet.
