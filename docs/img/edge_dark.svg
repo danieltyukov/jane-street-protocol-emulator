@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300" width="800" height="300" font-family="Arial, Helvetica, sans-serif" role="img" aria-label="An edge asked for at 2.73 clocks leaves on the falling clock edge at 2.5 and takes 17 delay steps more, so the pin changes at 2.73."><defs><marker id="ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0.5 L8 4 L0 7.5 Z" fill="#ffffff"/></marker><marker id="soft" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0.5 L8 4 L0 7.5 Z" fill="#c3c2b7"/></marker><marker id="blue" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0.5 L8 4 L0 7.5 Z" fill="#5598e7"/></marker><marker id="orange" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0.5 L8 4 L0 7.5 Z" fill="#ee8a4f"/></marker></defs>
+<text x="20.0" y="75.0" font-size="14" fill="#c3c2b7" text-anchor="start">clock</text>
+<text x="20.0" y="140.0" font-size="14" fill="#c3c2b7" text-anchor="start">launched</text>
+<text x="20.0" y="240.0" font-size="14" fill="#c3c2b7" text-anchor="start">pin</text>
+<text x="150.0" y="46.0" font-size="13" fill="#c3c2b7" text-anchor="middle">1</text>
+<text x="350.0" y="46.0" font-size="13" fill="#c3c2b7" text-anchor="middle">2</text>
+<text x="550.0" y="46.0" font-size="13" fill="#c3c2b7" text-anchor="middle">3</text>
+<path d="M150.0 84.0 L150.0 56.0 L250.0 56.0 L250.0 84.0 L350.0 84.0 L350.0 56.0 L450.0 56.0 L450.0 84.0 L550.0 84.0 L550.0 56.0 L650.0 56.0 L650.0 84.0 L750.0 84.0 L750.0 56.0" fill="none" stroke="#c3c2b7" stroke-width="2"/>
+<text x="750.0" y="46.0" font-size="13" fill="#c3c2b7" text-anchor="middle">4</text>
+<path d="M450.0 88.0 L450.0 119.0" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="3 3"/>
+<path d="M150.0 149.0 L450.0 149.0 L450.0 121.0 L750.0 121.0" fill="none" stroke="#c3c2b7" stroke-width="2"/>
+<rect x="450.00" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="452.71" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="455.41" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="458.12" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="460.82" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="463.53" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="466.24" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="468.94" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="471.65" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="474.35" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="477.06" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="479.76" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="482.47" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="485.18" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="487.88" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="490.59" y="174" width="2.71" height="14" fill="#5598e7" stroke="#5598e7" stroke-width="0.6"/>
+<rect x="493.29" y="174" width="2.71" height="14" fill="#1d3350" stroke="#5598e7" stroke-width="0.6"/>
+<path d="M450.0 153.0 L450.0 174.0" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="3 3"/>
+<text x="438.0" y="186.0" font-size="13" fill="#5598e7" text-anchor="end">17 delay steps</text>
+<path d="M496.0 188.0 L496.0 219.0" fill="none" stroke="#5598e7" stroke-width="1.5" stroke-dasharray="3 3"/>
+<path d="M150.0 249.0 L496.0 249.0 L496.0 221.0 L750.0 221.0" fill="none" stroke="#5598e7" stroke-width="3"/>
+<text x="506.0" y="245.0" font-size="15" fill="#5598e7" text-anchor="start" font-weight="600">T = 2.73 clocks = 45.5 ns</text>
+<text x="20.0" y="285.0" font-size="12" fill="#c3c2b7" text-anchor="start">60 MHz clock: 16.7 ns. One step: 0.23 ns, typical corner, extracted from the layout.</text>
+</svg>

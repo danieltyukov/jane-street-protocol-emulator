@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Judges for the protocol tests. They see only pin waveforms in seconds and know nothing about the chip."""
+import os
 import random
 
 
@@ -179,9 +180,10 @@ class I2cTarget:
         self._put(t, self.word >> 7)
 
 
-def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0):
+def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0, sample=10):
     """Decode the pins with sigrok, a program we did not write. pins maps channel names to pin numbers. The capture
-    begins `start` seconds into the run, or right before the first edge if that is None."""
+    begins `start` seconds into the run, or right before the first edge if that is None. sample: the time between two
+    samples in ns."""
     import subprocess
     ns = lambda t: int(round(t / 256 / world.clock * 1e9))
     begin = world.wave[0][0][0] + world.units(start) if start is not None else \
@@ -200,8 +202,11 @@ def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0):
                 last = t
             out.write(f"{v}{chr(33 + i)}\n")
         out.write(f"#{max(last + 100000, ns(world.now) - ns(begin))}\n")         # many decoders end a frame on silence
-    r = subprocess.run(["sigrok-cli", "-i", str(f), "-I", "vcd:downsample=10", "-P", decoder, "-A", annotation],
-                       capture_output=True, text=True, timeout=50)
+    env = os.environ | {"PYTHONWARNINGS": "ignore"}
+    capture = f.with_suffix(".sr")                                      # some decoders want the sample rate at the start
+    subprocess.run(["sigrok-cli", "-i", str(f), "-I", f"vcd:downsample={sample}", "-o", str(capture)], check=True, timeout=50)
+    r = subprocess.run(["sigrok-cli", "-i", str(capture), "-P", decoder, "-A", annotation],
+                       capture_output=True, text=True, timeout=50, env=env)
     assert r.returncode == 0 and not r.stderr.strip(), r.stderr
     return [line.split(": ", 1)[1] for line in r.stdout.splitlines()]
 
@@ -724,3 +729,335 @@ class UsbHost:
             assert name == self.names[self.endpoint] and len(data) <= 8, "packet name"
             self.names[self.endpoint] ^= 0x88
             self._finish(self._packet(t, (0xD2, 8)), data)
+
+
+class IecDrive:
+    """A device on the Commodore serial bus that listens to every byte."""
+
+    def __init__(self, world, clk=0, data=1, atn=2):
+        self.w, self.clk, self.data, self.atn, self.state, self.got = world, clk, data, atn, "away", []
+        world.watch(self.edge)
+
+    def _data(self, t, us, level):
+        self.w.drive(self.data, level, t + self.w.units(us * 1e-6))
+
+    def edge(self, w, t, pin, level):
+        if pin == self.atn and not level and self.state == "away":
+            self.state = "holding"
+            self._data(t, 100, 0)
+        elif pin == self.clk and level and self.state == "holding":
+            self.state, self.end = "ready", False
+            self._data(t, 30, None)
+            w.later(t + w.units(230e-6), self._late)
+        elif pin == self.clk and not level and self.state in ("ready", "bits"):
+            if self.state == "ready":
+                self.state, self.byte, self.n = "bits", 0, 0
+                return
+            self.n += 1
+            if self.n == 8:
+                self.got.append((not w.level(self.atn), self.byte, self.end))
+                self.state = "holding"
+                self._data(t, 20, 0)
+        elif pin == self.clk and self.state == "bits":
+            self.byte |= w.level(self.data) << self.n
+
+    def _late(self, t):
+        if self.state == "ready":                      # the talker lets us wait: this is the last byte
+            self.end = True
+            self._data(t, 1, 0)
+            self._data(t, 61, None)
+
+
+class SwimTarget:
+    """An STM8's debug port: wakes up after four slow and four fast pulses, then reads and writes memory."""
+    BIT = 2.75e-6
+
+    def __init__(self, world, memory):
+        self.w, self.memory, self.lows, self.awake, self.fell, self.deaf = world, dict(memory), [], False, 0, 0
+        self._idle()
+        world.watch(self.edge)
+
+    def _idle(self):
+        self.bits, self.bytes, self.command, self.out = [], [], None, []
+
+    def _pulse(self, t, seconds):
+        w = self.w
+        w.drive(0, 0, t)
+        w.drive(0, None, t + w.units(seconds))
+        self.deaf = max(self.deaf, t + w.units(seconds) + 100)
+
+    def _byte(self, t):
+        value = self.out[0]
+        bits = [1] + [value >> i & 1 for i in range(7, -1, -1)] + [value.bit_count() & 1]
+        for i, b in enumerate(bits):
+            self._pulse(t + i * self.w.units(self.BIT), 0.25e-6 if b else 2.5e-6)
+        self.deaf = t + self.w.units(10 * self.BIT - 0.2e-6)
+
+    def edge(self, w, t, pin, level):
+        if pin or t < self.deaf:
+            return
+        if not level:
+            self.fell = t
+            return
+        low, s = (t - self.fell) / w.units(1), w.units
+        if not self.awake:
+            self.lows = (self.lows + [low])[-8:]
+            if len(self.lows) == 8 and all(abs(x - 500e-6) < 5e-6 for x in self.lows[:4]) and \
+                    all(abs(x - 250e-6) < 5e-6 for x in self.lows[4:]):
+                self.awake = True
+                self._pulse(t + s(10e-6), 16e-6)
+        elif low > 8e-6:
+            self._idle()
+            self._pulse(t + s(10e-6), 16e-6)
+        elif self.out:                                                      # the host acknowledged a byte
+            assert low < self.BIT / 2
+            self.out.pop(0)
+            if self.out:
+                self._byte(self.fell + s(self.BIT + 3e-6))
+        else:
+            self.bits.append(int(low < self.BIT / 2))
+            if len(self.bits) == (5 if self.command is None else 10):
+                self._frame(self.fell + s(self.BIT + 0.3e-6))
+
+    def _frame(self, t):
+        start, *bits, parity = self.bits
+        assert not start and sum(bits) & 1 == parity
+        self.bits, value = [], int("".join(map(str, bits)), 2)
+        self._pulse(t, 0.25e-6)
+        if self.command is None:
+            self.command = value
+            return
+        self.bytes.append(value)
+        if len(self.bytes) < 4:
+            return
+        count, address = self.bytes[0], int.from_bytes(bytes(self.bytes[1:4]), "big")
+        if self.command == 1:
+            self.out, self.command, self.bytes = [self.memory.get(address + i, 0) for i in range(count)], None, []
+            self._byte(t + self.w.units(self.BIT + 3e-6))
+        elif len(self.bytes) == 4 + count:
+            self.memory.update({address + i: b for i, b in enumerate(self.bytes[4:])})
+            self._idle()
+
+
+class MicrowireMemory:
+    """93C66: 256 words of 16 bits. Its output changes at the rising clock edge. Writing takes 50 us here."""
+
+    def __init__(self, world, memory, si=0, sk=1, so=2, cs=3):
+        self.w, self.memory, self.si, self.sk, self.so, self.cs = world, dict(memory), si, sk, so, cs
+        self.bits, self.ready, self.open = [], 0, False
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        d = t + w.units(100e-9)
+        if pin == self.cs and level:
+            self.bits, self.out = [], None
+            if t < self.ready:
+                w.drive(self.so, 0, d)
+                w.drive(self.so, 1, self.ready)
+        elif pin == self.cs:
+            w.drive(self.so, None, d)
+            n = int("".join(map(str, self.bits)) or "0", 2)
+            if len(self.bits) == 11 and n >> 6 == 0b10011:
+                self.open = True
+            elif len(self.bits) == 27 and n >> 24 == 0b101:
+                assert self.open, "write protected"
+                self.memory[n >> 16 & 255], self.ready = n & 0xFFFF, t + w.units(50e-6)
+        elif pin == self.sk and level and w.level(self.cs):
+            if self.out:
+                w.drive(self.so, self.out.pop(0), d)
+            else:
+                self.bits.append(w.level(self.si))
+                if len(self.bits) == 11 and self.bits[:3] == [1, 1, 0]:
+                    word = self.memory.get(int("".join(map(str, self.bits[3:])), 2), 0xFFFF)
+                    self.out = [word >> i & 1 for i in range(15, -1, -1)]
+                    w.drive(self.so, 0, d)
+
+
+class LpcPort:
+    """One I/O port on the Low Pin Count bus. It keeps the host waiting for some clocks before it is ready."""
+
+    def __init__(self, world, address, value, wait=2, delay=60e-9):
+        self.address, self.value, self.wait, self.delay, self.fields, self.writes = address, value, wait, delay, None, []
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin != 4 or not level:
+            return
+        lad = sum(w.level(p) << p for p in range(4))
+        if not w.level(5):
+            self.fields = [] if lad == 0 else None
+            return
+        if self.fields is None:
+            return
+        self.fields.append(lad)
+        f, d = self.fields, t + w.units(self.delay)
+        write = f[0] == 2
+        turn = 7 + 2 * write                                       # clocks up to the end of the first turn-around
+        if len(f) > 4 and int("".join(f"{x:x}" for x in f[1:5]), 16) != self.address:
+            self.fields = None
+            return
+        reply = [6] * self.wait + [0] + ([] if write else [self.value & 15, self.value >> 4]) + [15]
+        i = len(f) - turn
+        if i == 0 and write:
+            self.value = f[5] | f[6] << 4
+            self.writes.append(self.value)
+        if 0 <= i < len(reply):
+            for p in range(4):
+                w.drive(p, None if reply[i] >> p & 1 else 0, d)
+        elif i >= len(reply):
+            self.fields = None
+
+
+class AvrTarget:
+    """An AVR in programming mode: every byte comes back one byte later, the fourth of a command is the answer."""
+
+    def __init__(self, world, signature, mosi=0, sck=1, miso=2, cs=3):
+        self.w, self.signature, self.mosi, self.sck, self.miso, self.cs = world, signature, mosi, sck, miso, cs
+        self.bits, self.out = [], 0
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin == self.cs:
+            self.bits, self.out = [], 0
+        elif pin == self.sck and level and not w.level(self.cs):
+            self.bits.append(w.level(self.mosi))
+        if pin in (self.cs, self.sck) and not level and not w.level(self.cs):
+            n = len(self.bits)
+            if n and n % 8 == 0:
+                data = [int("".join(map(str, self.bits[i:i + 8])), 2) for i in range(0, n, 8)]
+                self.out = self.signature[data[2]] if n == 24 and data[0] == 0x30 else data[-1]
+            w.drive(self.miso, self.out >> 7 - n % 8 & 1, t + w.units(50e-9))
+
+
+class Generator:
+    """Plays levels at a steady rate: steps is a list of {pin: level}, each lasts `seconds`."""
+
+    def __init__(self, world, steps, seconds, start):
+        for i, step in enumerate(steps):
+            for pin, level in step.items():
+                world.drive(pin, level, world.now + world.units(start + i * seconds))
+
+
+class Sda2506:
+    """A memory of 128 bytes. An erase makes a byte ff, a write can only clear bits, and both take 10 ms."""
+
+    def __init__(self, world, memory):
+        self.w, self.memory, self.bits, self.out = world, dict(memory), [], None
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin == 2 and not level:
+            word = sum(b << i for i, b in enumerate(self.bits[-16:]))
+            self.fell, self.out, self.todo = t, None, None
+            if self.bits and self.bits[-1]:
+                self.todo = (word >> 8 & 127, 0xFF if w.level(1) else word & 255, w.level(1))
+            elif self.bits:
+                self.out = self.memory.get(sum(b << i for i, b in enumerate(self.bits[-8:])), 0xFF)
+        elif pin == 2:
+            if self.todo and t - self.fell >= w.units(9.99e-3):
+                address, value, erase = self.todo
+                self.memory[address] = 0xFF if erase else self.memory.get(address, 0xFF) & value
+            w.drive(1, None, t)
+            self.bits, self.out = [], None
+        elif pin == 0 and level and w.level(2):
+            self.bits.append(w.level(1))
+        elif pin == 0 and not level and self.out is not None:
+            w.drive(1, None if self.out & 1 else 0, t + w.units(20e-6))
+            self.out >>= 1
+
+
+class PdiTarget:
+    """An ATxmega's programming port: needs the key before it lets anyone read memory."""
+    KEY = bytes.fromhex("ff88d8cd45ab8912")
+
+    def __init__(self, world, memory):
+        self.w, self.memory, self.on, self.rise = world, memory, False, 0
+        self.bits, self.bytes, self.out, self.status = [], [], [], 0
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin == 0 and level:
+            self.on = self.on or t - self.rise > w.units(1.9e-6)
+            self.rise = t
+            if self.on and not self.out:
+                self.bits.append(w.level(1))
+                if self.bits == [1]:
+                    self.bits = []
+                if len(self.bits) == 12:
+                    assert self.bits[10:] == [1, 1] and sum(self.bits[1:10]) % 2 == 0
+                    self.bytes.append(sum(b << i for i, b in enumerate(self.bits[1:9])))
+                    self.bits = []
+                    self._run()
+        elif pin == 0 and self.out:
+            w.drive(1, None if self.out.pop(0) else 0, t + w.units(50e-9))
+
+    def _answer(self, byte):
+        bits = [byte >> i & 1 for i in range(8)]
+        self.out += [1] * 6 + [0] + bits + [sum(bits) & 1, 1, 1, 1]              # after a guard time
+
+    def _run(self):
+        b = self.bytes
+        if b[0] == 0xE0 and len(b) == 9:                                         # KEY
+            self.status = 2 * (bytes(b[1:]) == self.KEY)
+        elif b[0] == 0x80:                                                       # LDCS status
+            self._answer(self.status)
+        elif b[0] == 0x0C and len(b) == 5:                                       # LDS, four address bytes, one of data
+            self._answer(self.memory[int.from_bytes(bytes(b[1:]), "little")] if self.status else 0)
+        else:
+            return
+        self.bytes = []
+
+
+class SoundChip:
+    """An AC '97 codec: it gives the clock, listens at the falling edges and changes its output at the rising ones."""
+
+    def __init__(self, world, registers, rate=12.288e6):
+        self.w, self.registers, self.half = world, dict(registers), 0.5 / rate
+        self.n, self.bit, self.sync, self.got, self.reply, self.frames, self.starts = 0, None, 0, [], None, 0, []
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin == 4 and level and not self.n:
+            self.t0 = t + w.units(5e-6)
+            w.later(self.t0, self._clock)
+
+    def _clock(self, t):
+        w = self.w
+        self.n += 1
+        level = self.n & 1
+        w.drive(3, level, t)
+        w.later(self.t0 + w.units(self.n * self.half), self._clock)
+        if level:                                                                # our output changes now
+            if self.bit is not None and self.bit < 256:
+                w.drive(2, self.out >> 255 - self.bit & 1, t + w.units(8e-9))
+            return
+        w.later(t + 1, self._listen)
+
+    def _listen(self, t):
+        w = self.w
+        sync, self.sync = self.sync, w.level(0)
+        if self.bit is not None:
+            self.got.append(w.level(1))
+            self.bit += 1
+        if self.sync and not sync:
+            self._frame()
+            self.bit, self.got = 0, []
+            address, data = self.reply or (0, 0)
+            tag = 0x8000 | (0x6000 if self.reply else 0)
+            self.out = tag << 240 | address << 232 | data << 204
+            self.reply = None
+
+    def _frame(self):
+        if self.bit is None:
+            return
+        assert self.bit == 256, self.bit
+        self.frames += 1
+        f = int("".join(map(str, self.got)), 2)
+        tag, command, data = f >> 240, f >> 220 & 0xFFFFF, f >> 200 & 0xFFFFF
+        assert tag & 0x8000 and not f & (1 << 200) - 1
+        if tag & 0x4000:
+            address = command >> 12 & 127
+            if command >> 19:
+                self.reply = address, self.registers.get(address, 0)
+            elif tag & 0x2000:
+                self.registers[address] = data >> 4

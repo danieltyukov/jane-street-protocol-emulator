@@ -20,6 +20,11 @@ Two things follow:
 
 ## Blocks
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/blocks_dark.svg">
+  <img src="img/blocks_light.svg" alt="Block diagram. Programs in instruction memory run on four threads. Their timed actions go through the pin stage to eight edge placers and the pins. Four edge timers send the times of input edges back to the threads.">
+</picture>
+
 | Block | File | What it does |
 |---|---|---|
 | Four threads | `vn_core.v` | One pipeline that takes the threads in turn, so each runs one instruction every four clocks and none can disturb another's timing |

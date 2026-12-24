@@ -63,6 +63,14 @@ def test_i2c_nobody_home():
     run(buses.i2c_nobody_home)
 
 
+def test_lpc():
+    run(buses.lpc)
+
+
+def test_servos():
+    run(buses.servos)
+
+
 @needs_sigrok
 def test_i2c_sigrok(tmp_path):
     got = sigrok(run(buses.i2c), dict(scl=0, sda=1), "i2c:scl=scl:sda=sda", "i2c=data-write:data-read", tmp_path)

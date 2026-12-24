@@ -11,7 +11,7 @@ when it should: the broken versions below are part of the test suite.
 | Does the RTL do what [isa.md](isa.md) says? | Random programs run on the RTL and on a reference model written from that page. Every finished instruction must agree in clock, thread, address, T and result, every output edge in its time, and memory and flags at the end | `test/lockstep` |
 | Are the signals really the protocol? | Judged by sigrok's decoders and by models of the other device, on the reference model and again on the chip | `test/protocols`, `test/model`, `test/test.py` |
 | Does an edge land where it was asked to? | Unit benches of the edge placer and the edge timer at the step delays of the process corners, and at clock duty cycles from 33 to 67 % | `test/unit` |
-| Does the chip measure other devices correctly? | It measures a simulated device whose setup and hold times are known, from nothing but its answers, and has to find both to within one delay step | `margins` in `test/test.py` |
+| Does the chip measure other devices correctly? | It measures a simulated device whose setup and hold times are known, from nothing but its answers, and has to find both to within 0.45 ns | `margins` in `test/test.py` |
 | Can the placer ever go wrong? | Proof, for any sequence of requests | `test/formal` |
 | Are the latches safe? | Proof that the latch storage equals a register file, for any writes and any clock | `test/formal` |
 | Does the mapped netlist still work? | The same chip tests on the gates | `make test-gl` |
@@ -56,7 +56,7 @@ The unit benches of the placer and the timer have 13 broken versions of their ow
 ## Judges we did not write
 
 A transmitter and a receiver by the same author can share a misunderstanding. So the receiver of this project is never
-the judge of its transmitter. More than 30 test signals go to the decoders of the
+the judge of its transmitter. More than 40 test signals go to the decoders of the
 sigrok project, which were written for logic analysers and know nothing of this chip, and their readings are compared
 word for word: `ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process` has to come out of the SD
 card program's wire. Where the protocol is a conversation, a model of the other device answers and checks the rules

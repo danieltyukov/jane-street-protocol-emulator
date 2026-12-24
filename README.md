@@ -18,6 +18,11 @@ happen, in steps of 1/256 clock, and hardware puts it there:
         pin  1, 1        ; high at T + 50 us, wherever that falls between two clock edges
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/edge_dark.svg">
+  <img src="docs/img/edge_light.svg" alt="An edge asked for at 2.73 clocks leaves on the falling clock edge at 2.5 and takes 17 delay steps more, so the pin changes at 2.73.">
+</picture>
+
 - Any bit rate works at any clock, without rounding errors that add up.
 - The numbers in a program are the numbers in the protocol's standard. There are no delay loops to count.
 - Four threads run side by side and cannot disturb each other's timing.
@@ -37,10 +42,13 @@ The clock period of the design in this test was 25 ns, more than the whole width
 
 ## What it speaks
 
-35 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
-controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SD card, Modbus,
-DMX512, DALI, HDMI CEC, I2S, S/PDIF, WS2812, PS/2, infrared remotes, Wiegand, EM4100, Qi, a humidity sensor and a game
-controller. [docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
+45 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
+controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SWIM, SD card, Microwire, LPC,
+Modbus, DMX512, DALI, HDMI CEC, I2S, S/PDIF, TDM audio, WS2812, PS/2, infrared and radio remotes, Wiegand, EM4100, T5577, Qi,
+servos, a quadrature encoder, a humidity sensor, two game controllers and the Commodore 64's disk drive bus.
+The last twelve, with the USB mouse and the Ethernet receiver among them, were written after the hardware was finished, and
+none of them needed a change to it.
+[docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
 
 ## Status
 
@@ -48,7 +56,7 @@ controller. [docs/protocols.md](docs/protocols.md) lists them with the independe
 |---|---|
 | RTL | complete, 684,000 um2 of cells, 56 % of the die, two SRAM macros |
 | Clock | 60 MHz |
-| Tests | 84 on the reference model, 36 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 98 on the reference model, 43 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 | Layout | in progress |
 
@@ -74,6 +82,7 @@ To write a program, start from one in [`programs/`](programs) and [the instructi
 | [docs/architecture.md](docs/architecture.md) | how it works and why it is built this way, with its limits |
 | [docs/isa.md](docs/isa.md) | the instruction set. The assembler, the model and the RTL are written from it |
 | [docs/protocols.md](docs/protocols.md) | the programs |
+| [docs/layout.md](docs/layout.md) | how it became a layout, and which attempts failed |
 | [docs/verification.md](docs/verification.md) | what is tested, what is proved, and what is not |
 | [docs/info.md](docs/info.md) | datasheet page with the register map |
 | [`src/`](src) | RTL and layout configuration |

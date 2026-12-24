@@ -93,6 +93,12 @@ async def i2c(dut):
     await buses.i2c(Chip(dut), stretch=5e-6)
 
 
+@cocotb.test()
+async def lpc(dut):
+    """Writes, wait states, and an address where nobody answers."""
+    await buses.lpc(Chip(dut))
+
+
 SHORT = [c for c in decoded.CASES if not c.slow]
 
 

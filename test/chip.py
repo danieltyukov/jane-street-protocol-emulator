@@ -74,6 +74,12 @@ class Chip:
             self._settle(pin)
         self.tasks.append(cocotb.start_soon(later()))
 
+    def later(self, time, fn):
+        async def wait():
+            await Timer(max(round((time - self.now) * PERIOD / 256), 1), "ps")
+            fn(self.now)
+        self.tasks.append(cocotb.start_soon(wait()))
+
     async def _pads(self):
         dut = self.dut
         while True:

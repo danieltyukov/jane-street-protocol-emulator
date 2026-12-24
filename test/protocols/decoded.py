@@ -4,13 +4,15 @@
 run() plays one entry on the model or on the chip and returns the bench; decode() asks sigrok.
 """
 from protocols.bench import program
-from protocols.devices import (CanRival, CecFollower, Follower, GameConsole, OneWireSlave, Phy, SdCard, ShiftRegister,
-                               SwdTarget, ethernet_frames, seconds, sigrok)
+from protocols.devices import (AvrTarget, CanRival, CecFollower, Follower, GameConsole, I2cTarget, IecDrive, LpcPort,
+                               MicrowireMemory, OneWireSlave, Phy, SdCard, ShiftRegister, SwdTarget, SwimTarget,
+                               ethernet_frames, seconds, sigrok)
 
 
 class Case:
     def __init__(self, name, words, seconds, pins, decoder, annotation, expect, modes=None, device=None, answers=None,
-                 slow=False, start=0.0, first=None, **settings):
+                 slow=False, start=0.0, first=None, runs=None, **settings):
+        """runs: the program, if it is not called like the case."""
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
 
     def __repr__(self):
@@ -131,11 +133,60 @@ CASES = [
     Case("uart_tx", [0x90, 60, 100, 0x80, 60, 0], 3e-3, dict(rx=0), "uart:baudrate=31250:rx=rx,midi", "midi=text-verbose", [
          "Channel 1: note on (note = 60 'C4', velocity = 100)", "Channel 1: note off (note = 60 'C4', velocity = 0)"],
          BAUD=31250, slow=True),
+    # symbols 0 1 f 0 0 0, then 0 0 0 0 0 1
+    Case("rc_encode", [0b11_00_00_00_00_00_00_00_00_10_11_00], 260e-3, dict(data=0), "rc_encode:data=data",
+         "rc_encode=bit-0:bit-1:bit-f:bit-U:bit-sync", ["0", "1", "f"] + ["0"] * 8 + ["1", "Sync"], first=13, start=1e-6, slow=True),
+    # LOAD"$": listen, device 8; open channel 0; then the name, and unlisten
+    Case("iec", [0x128, 0x1F0, 0x24, 0x253, 0x13F], 20e-3, dict(clk=0, data=1, atn=2), "iec:clk=clk:data=data:atn=atn",
+         "iec=gpib:eoi", ["L8", " ", "O0", " ", "$", " ", "S", "EOI", "UNL", " "], modes={p: "od" for p in range(3)},
+         device=IecDrive, answers=[0] * 5, slow=True),
+    Case("maple_bus", [2, 0x01200009, 0x00000001], 100e-6, dict(a=0, b=1), "maple_bus:sdcka=a:sdckb=b", "maple_bus=fields:warnings",
+         ["Size: 01", "SrcAP: 20", "DstAP: 00", "Cmd: 09", *["Data: 00"] * 3, "Data: 01",
+          f"Cksum: {0x01 ^ 0x20 ^ 0x09 ^ 0x01:02X}"]),
+    # wake up, read two bytes, write one, read it back. The decoder calls every low of 16 us a synchronization frame
+    Case("swim", [0x100, 0x401, 2, 0x00, 0x50, 0xCE, 0x200, 0x200, 0x402, 1, 0x00, 0x50, 0xCE, 0x5A,
+                  0x401, 1, 0x00, 0x50, 0xCE, 0x200], 9e-3, dict(swim=0), "swim:swim=swim", "swim=protocol", [
+         "synchronization frame", "enter sequence", *["synchronization frame"] * 3,
+         "read on-the-fly", "byte count 0x02", "address 0x0050ce", "0xc3", "0x3c", "write on-the-fly", "byte count 0x01",
+         "address 0x0050ce", "0x5a", "read on-the-fly", "byte count 0x01", "address 0x0050ce", "0x5a"], modes={0: "od"},
+         device=lambda w: SwimTarget(w, {0x50CE: 0xC3, 0x50CF: 0x3C}),
+         answers=[1] * 6 + [0xC3, 0x3C] + [1] * 6 + [1] * 5 + [0x5A], slow=True),
+    # allow writing, write a word, read it and one that was there before
+    Case("microwire", [0x4C0, 0x1542, 0xBEEF, 0x2642, 0x2607], 400e-6, dict(si=0, sk=1, so=2, cs=3),
+         "microwire:si=si:sk=sk:so=so:cs=cs,eeprom93xx", "eeprom93xx", [
+         "Write enable", "Write word", "Address: 0x0042", "Data: 0xbeef", "Read word", "Address: 0x0042", "Data: 0xbeef",
+         "Read word", "Address: 0x0007", "Data: 0x1234"],
+         modes={2: "in"}, device=lambda w: MicrowireMemory(w, {7: 0x1234}), answers=[0, 0, 0xBEEF, 0x1234]),
+    # the decoder takes every cycle for a read without waiting, and a change while the clock is high for another clock.
+    # buses.lpc has the rest
+    Case("lpc", [0x2E, 0x4E], 100e-6, dict(lad0=0, lad1=1, lad2=2, lad3=3, lclk=4, lframe=5),
+         "lpc:lad0=lad0:lad1=lad1:lad2=lad2:lad3=lad3:lclk=lclk:lframe=lframe", "lpc=addr:data:cycle-type:warnings", [
+         "Cycle type: I/O read", "Address: 0x002e", "DATA: 0xa5", "Cycle type: I/O read", "Address: 0x004e", "DATA: 0x3c"],
+         modes={p: "od" for p in range(4)}, answers=[0xA5, 0x3C],
+         device=lambda w: (LpcPort(w, 0x2E, 0xA5, 0, 1.1e-6), LpcPort(w, 0x4E, 0x3C, 0, 1.1e-6))),
+    Case("tdm_audio", [0x00010203, 0x04050607, 0x08090A0B, 0x0C0D0E0F, 0x12345678, 0x9ABCDEF0, 0x7FFF8000, 0x00000001], 60e-6,
+         dict(data=0, clk=1, frame=2), "tdm_audio:clock=clk:data=data:frame=frame", "tdm_audio", [
+         f"Channel {i + 1}: {v}" for vs in (("0001", "0203", "0405", "0607", "0809", "0a0b", "0c0d", "0e0f"),
+         ("1234", "5678", "9abc", "def0", "7fff", "8000", "0000", "0001")) for i, v in enumerate(vs)], first=16, slow=True),
+    Case("t55xx", [0x00148040, 0, 0xFF8C6528, 9], 60e-3, dict(data=0), "t55xx:data=data", "t55xx=fields", [
+         "Opcode: 10", "Lock: 0", "Data: 148040", "Addr: 0", "Opcode: 10", "Lock: 1", "Data: FF8C6528", "Addr: 1"], slow=True),
+    Case("quadrature", [250 << 16 | 5, 100 << 16 | 0xFFFD], 3e-3, dict(d0=0, d1=1), "graycode:d0=d0:d1=d1", "graycode=count",
+         [str(i) for i in (0, 1, 2, 3, 4, 5, 4, 3)], start=100e-6, slow=True),        # the last count, 2, is still going
+    # known devices on programs that are already there
+    Case("led_driver", [0x0F, 0x100, 0x0C, 0x101, 0x01, 0x137], 40e-6, dict(clk=1, mosi=0, cs=3), "spi:clk=clk:mosi=mosi:cs=cs,max7219",
+         "max7219", ["Display test: off", "Shutdown: off", "Digit 1: 37"], runs="spi_controller"),
+    Case("avr_isp", [0xAC, 0x53, 0, 0x100, 0x30, 0, 0, 0x100, 0x30, 0, 1, 0x100, 0x30, 0, 2, 0x100], 300e-6,
+         dict(sck=1, mosi=0, miso=2, cs=3), "spi:clk=sck:mosi=mosi:miso=miso:cs=cs,avr_isp", "avr_isp=commands:dev", [
+         "Programming enable", "Vendor code: 0x1e (Atmel)", "Part family / memory size: 0x94", "Part number: 0x06",
+         "Device: Atmel ATmega168"], modes={2: "in"}, device=lambda w: AvrTarget(w, (0x1E, 0x94, 0x06)), runs="spi_controller", RATE=1000000),
+    Case("clock_chip", [0x1D0, 0x00, 0x30, 0x59, 0x23, 0x05, 0x24, 0x12, 0x226], 600e-6, dict(scl=0, sda=1), "i2c:scl=scl:sda=sda,ds1307",
+         "ds1307=read-date-time:write-date-time", ["Written date/time: Thursday, 24.12.2026 23:59:30"], modes={0: "od", 1: "od"},
+         device=lambda w: I2cTarget(w, 0x68), runs="i2c_controller"),
 ]
 
 
 async def run(bench, case):
-    w = await bench.open(program(case.name, **case.settings), modes=case.modes)
+    w = await bench.open(program(case.runs or case.name, **case.settings), modes=case.modes)
     device = case.device(w) if case.device else None
     w.send(case.words)
     await w.play(case.seconds + 2 * len(case.words) * w.latency)

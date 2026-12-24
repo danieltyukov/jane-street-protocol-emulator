@@ -1,5 +1,5 @@
 {
-  "PL_TARGET_DENSITY_PCT": 75,
+  "PL_TARGET_DENSITY_PCT": 62,
   "CLOCK_PERIOD": 16.667,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
@@ -69,10 +69,10 @@
       "instances": {
         "u_dmem.u_ram": {
           "location": [
-            3.36,
-            585.9
+            452.96,
+            3.78
           ],
-          "orientation": "N"
+          "orientation": "FS"
         }
       },
       "gds": [
@@ -107,5 +107,7 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "PDN_VSPACING": 3.52,
   "PDN_VOFFSET": 6.15,
-  "SYNTH_STRATEGY": "DEFAULT"
+  "SYNTH_STRATEGY": "DEFAULT",
+  "GRT_ADJUSTMENT": 0.1,
+  "CTS_APPLY_NDR": "none"
 }

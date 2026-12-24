@@ -12,9 +12,12 @@ project is never the judge of its own transmitter.
 | UART, 9600 to 3 M baud | `uart_tx`, `uart_rx` | both ends | model that samples like a receiver, sigrok `uart`; receiving with senders 3 % off |
 | MIDI | `uart_tx` at 31250 baud | sender | sigrok `midi` |
 | SPI, four modes, up to 15 MHz | `spi_controller` | controller | shift register model, sigrok `spi`, **the codec on the FPGA board** |
+| MAX7219 display driver, AVR programming | `spi_controller` | controller | sigrok `max7219`; sigrok `avr_isp` and a model that identifies itself as an ATmega168 |
 | SPI flash, up to 400 kHz | `spi_flash` | target | controller model, sigrok `spiflash` |
 | I2C, 400 kHz, with clock stretching | `i2c_controller` | controller | memory model that checks the bus rules of fast mode, sigrok `i2c`, **the codec on the FPGA board** |
+| DS1307 clock chip | `i2c_controller` | controller | sigrok `ds1307` |
 | I2C memory, 400 kHz | `i2c_memory` | target | controller model that checks the timing of every answer, sigrok `eeprom24xx` |
+| Microwire memory 93C66 | `microwire` | controller | memory model with write protection and a busy signal, sigrok `eeprom93xx` |
 | 1-Wire | `onewire` | bus master | sensor model, sigrok `onewire_network` |
 | CAN 2.0A, 500 kbit/s, with arbitration and acknowledge | `can` | node | sigrok `can`, a rival node that wins the arbitration |
 | USB low speed, 1.5 Mbit/s: a mouse | `usb_mouse` | device | a computer's port that resets it, gives it an address, reads its descriptors and asks for movements, with the bit rate 1.5 % off either way and the answers due within 6.5 bits; sigrok `usb_request` |
@@ -23,8 +26,10 @@ project is never the judge of its own transmitter.
 | Ethernet 10BASE-T | `ethernet_rx` | receiver, frames up to 900 bytes | another station that loses up to 16 bits of the preamble, moves each edge by up to 12 ns, is 0.01 % off the rate, and sends link pulses and spoiled frames in between |
 | Ethernet 10BASE-T | `ethernet_tx` | sender | Manchester receiver that checks the frame and its 32-bit checksum |
 | MDIO | `mdio` | controller | PHY model, sigrok `mdio` |
+| LPC bus of PC boards | `lpc` | host | I/O port models with and without wait states, an address where nobody answers; sigrok `lpc` for reading |
 | JTAG | `jtag` | host | sigrok `jtag`, model of a chip's identity register |
 | SWD | `swd` | host | sigrok `swd`, debug port model |
+| SWIM, the debug port of the STM8 | `swim` | host | model that wakes up only after the right pulses, sigrok `swim` |
 | SD card, native command line | `sd_command` | host | card model through identification, sigrok `sdcard_sd` |
 | LIN | `lin` | commander | sigrok `lin` |
 | FlexRay static frame, 10 Mbit/s | `flexray` | sender | sigrok `flexray`, both checksums |
@@ -33,15 +38,22 @@ project is never the judge of its own transmitter.
 | DALI | `dali` | controller | sigrok `dali` |
 | HDMI CEC, with acknowledge | `cec` | initiator | second device model, sigrok `cec` |
 | I2S | `i2s_tx` | sender | sigrok `i2s` |
+| TDM audio, eight channels at 48 kHz | `tdm_audio` | sender | sigrok `tdm_audio` |
 | S/PDIF | `spdif` | sender | sigrok `spdif` |
 | WS2812 light strips | `ws2812` | controller | sigrok `rgb_led_ws281x` |
 | PS/2 | `ps2_device` | keyboard | sigrok `ps2` |
+| Quadrature encoder | `quadrature` | encoder | sigrok `graycode` |
+| Model servos, four at once | `servo` | controller | every pulse and period measured, exact to 1/256 clock |
 | Infrared NEC, RC-5, RC-6 | `ir_nec`, `ir_rc5`, `ir_rc6` | remote control | sigrok `ir_nec`, `ir_rc5`, `ir_rc6` |
+| Remote control PT2262 | `rc_encode` | transmitter | sigrok `rc_encode` |
 | AM2302 humidity sensor | `am2302` | sensor | sigrok `am230x` |
 | Wiegand card reader | `wiegand` | reader | sigrok `wiegand` |
 | EM4100 identity tag | `em4100` | tag | sigrok `em4100` |
+| T5577 tag, writing | `t55xx` | reader | sigrok `t55xx` |
 | Qi wireless charging, receiver messages | `qi` | receiver | sigrok `qi` |
 | Nintendo game controller | `nes_gamepad` | controller pad | console model, sigrok `nes_gamepad` |
+| Sega Maple Bus (Dreamcast) | `maple_bus` | console | sigrok `maple_bus` |
+| Commodore serial bus (C64) | `iec` | computer | disk drive model that takes the last byte's signal, sigrok `iec` |
 
 ## Two that need several threads
 

@@ -154,6 +154,10 @@ class World:
         """fn(world, time, pin, level) is called on every level change."""
         self.watchers.append(fn)
 
+    def later(self, time, fn):
+        """Calls fn(time) at that time."""
+        self.at(time, fn, time)
+
     def drive(self, pin, value, time=None):
         """An outside device drives a pin (0, 1) or lets go of it (None)."""
         self.at(self.now if time is None else time, self._drive, pin, value)
