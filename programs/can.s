@@ -92,9 +92,10 @@ bytes:  beq  r2, 0, sum
 sum:    recvm 15
         get  r1
         ld   r1, [r7 + 0x100]    ; the checksum over itself leaves nothing
-        cfg  stuff, 0
+        cfg  feed, 0
+        recv 1                   ; the delimiter, behind a stuffed bit if the checksum ended in five equal ones
+        get  r3
         bne  r1, 0, bad
-        adv  BIT
         pin  1 << ACK, 0         ; acknowledge
         adv  BIT
         pin  1 << ACK, 1 << ACK

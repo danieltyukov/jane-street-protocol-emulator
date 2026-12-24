@@ -7,7 +7,7 @@
 // An instruction that cannot finish leaves the program counter alone and runs again in its next slot.
 // `send`, `recv` and `both` use this to work on one bit per slot.
 `default_nettype none
-module vn_core #(parameter integer LEAD = 10) (
+module vn_core #(parameter integer LEAD = 10, FAR = 29) (   // FAR: see `far`; the tests make it small
     input  wire         clk,
     input  wire         rst_n,
     input  wire [23:0]  now,
@@ -45,6 +45,7 @@ module vn_core #(parameter integer LEAD = 10) (
     output wire [5:0]   rx_count,
     input  wire [3:0]   rx_busy,
     output wire         rx_only,
+    output wire         rx_gone,         // the stuffed bit that the last word ran into has been sent already
     output wire         rx_msb,         // first bit received is the most significant
     output wire [1:0]   rx_thread,      // the thread in execute, whose receiver is asked for the following
     input  wire [31:0]  rx_data,
@@ -224,6 +225,9 @@ module vn_core #(parameter integer LEAD = 10) (
 
   // time: T moved on by what the instruction asks for
   wire        is_past = past_was || ahead[31] || (ahead == 32'd0);
+  // T passed long ago. Half the range behind now it would look like the future, so where a thread waits for others,
+  // which can take any time, T is taken along.
+  wire        far     = (past_was || ahead[31]) && !(&ahead[31:FAR+1]);
   wire        behind_lead = ahead[31] || (ahead[30:18] == 13'd0 && ahead[17:0] < imm);
   wire        bits    = (op == SEND) || (op == BOTH) || (op == RECV);
   wire [31:0] by      = bits ? {8'd0, period} : (op == ADV) ? {5'd0, x_ir[26:0]} : x_a;
@@ -260,7 +264,7 @@ module vn_core #(parameter integer LEAD = 10) (
   // pin actions
   wire        is_pin = (op == PIN) || (op == PINR);
   wire [23:0] soonest = now + LEAD[23:0];
-  assign act_late  = act_v && (ahead[31] || ahead[30:8] < LEAD[22:0]);
+  assign act_late  = act_v && (past_was || ahead[31] || ahead[30:8] < LEAD[22:0]);
   assign act_time  = act_late ? {soonest, 8'd0} : T;
   assign act_v     = on && !act_full[t] && (is_pin || (tx && bit_ok));
   assign act_mask  = is_pin ? imm[15:8] : park ? m_sck : m_data | m_not | m_sck;
@@ -274,6 +278,13 @@ module vn_core #(parameter integer LEAD = 10) (
   assign rx_count  = count;
   assign rx_only   = op == RECV;
   assign rx_msb    = msb;
+  // `both` sends the bit that its last one makes necessary, and nobody samples that bit.
+  reg  [3:0]  sent_on;
+  assign rx_gone   = tx || sent_on[t];
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n)                                  sent_on <= 4'd0;
+    else if (rx_start)                           sent_on[t] <= 1'b0;
+    else if (on && tx && rx && bit_ok && owed && over) sent_on[t] <= 1'b1;
 
   wire is_set   = (op == CFG) || (op == CFGI);
   wire [4:0]  c_i = (op == CFG) ? imm[4:0] : x_ir[26:22];
@@ -316,6 +327,7 @@ module vn_core #(parameter integer LEAD = 10) (
       EDGE:    begin t_n = edge_time; t_we = go && e_hit; end
       SEND, RECV, BOTH: begin t_n = moved; t_we = on && bit_ok && !park; end
       GET:     begin t_n = {view, 8'd0} + rx_left - {8'd0, mid}; t_we = go && rx_moves; end      // start of the bit after the last one
+      PUSH, POP, WFS: begin t_n = now32 - (32'd1 << FAR); t_we = on && far; end
       default: begin t_n = T; t_we = 1'b0; end
     endcase
   end

@@ -69,9 +69,9 @@ single clocks are visible, and shift a pin's edges until the device misreads. `m
 
 | | |
 |---|---|
-| RTL | complete, 684,000 um2 of cells, 56 % of the die, two SRAM macros |
+| RTL | complete, 718,000 um2 of cells, 59 % of the die, two SRAM macros |
 | Clock | 60 MHz |
-| Tests | 136 on the reference model, 50 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 481 on the reference model, 86 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 | Layout | in progress |
 
@@ -88,7 +88,9 @@ make -j4 check   # everything
 ```
 
 To write a program, start from one in [`programs/`](programs) and [the instruction set](docs/isa.md). On hardware,
-[`tools/vernier/host.py`](tools/vernier/host.py) calibrates the chip, loads a program and exchanges words with it.
+[`tools/vernier/host.py`](tools/vernier/host.py) calibrates the chip, loads a program and exchanges words with it. It reaches the
+chip through the Tiny Tapeout demo board ([`demoboard.py`](tools/vernier/demoboard.py)) or, on the FPGA, through JTAG
+([`jtag.py`](tools/vernier/jtag.py)).
 
 ## Where things are
 

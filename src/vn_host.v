@@ -27,6 +27,7 @@ module vn_host (
     output wire [4:0]  reg_addr,
     input  wire [31:0] reg_rdata,
     output reg         reg_read,       // a register has been read to its last bit
+    output wire        between,        // no frame: the status is still being followed
     input  wire [15:0] status
 );
   reg [2:0] k;
@@ -35,6 +36,8 @@ module vn_host (
     if (!rst_n) begin k <= 3'd0; c <= 2'b11; m <= 2'd0; end
     else        begin k <= {k[1:0], sck}; c <= {c[0], cs_n}; m <= {m[0], mosi}; end
   wire rise = k[2:1] == 2'b01 && !c[1], fall = k[2:1] == 2'b10 && !c[1], idle = c[1];
+
+  assign between = idle;
 
   reg        head, write, gap;         // in the header; a write frame; in the idle byte
   reg [4:0]  n;

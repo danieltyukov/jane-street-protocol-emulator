@@ -27,6 +27,7 @@ module vn_rx (
     input  wire [31:0] start_left,    // `left` in the next clock
     input  wire [5:0]  start_count,
     input  wire        start_only,    // recv, not both
+    input  wire        start_gone,    // the stuffed bit that the last word ran into will not come any more
     input  wire        start_msb,
     input  wire        stuff_clear,
     output wire        busy,
@@ -105,16 +106,16 @@ module vn_rx (
       left <= 32'd0; near <= 1'b0; early <= 24'd0; todo <= 6'd0; got <= 6'd0; run <= 4'd0; last <= 1'b1; line <= 1'b1; pull <= 24'd0;
       data <= 32'd0; moves <= 1'b0; msb <= 1'b0;
     end else begin
-      near   <= busy && tm_edge && same && !quiet && follow != 3'd0 && d[31:24] == 8'd0 && d[23:0] != 24'd0;
+      near   <= busy && tm_edge && same && !quiet && follow != 3'd0 && code != 3'd3 && d[31:24] == 8'd0 && d[23:0] != 24'd0;
       early <= d[23:0];
       pull   <= (near && in_bit && !start) ? part : 24'd0;
       if (start) begin
         left <= start_left; todo <= start_count; got <= 6'd0; data <= 32'd0; msb <= start_msb;
         moves <= start_only && (stuff[3:0] != 4'd0 || follow != 3'd0);
-        if (!start_only && extra) begin      // `both`: the stuff bit we owed went out before this start
+        if (start_gone && extra) begin
           run  <= {3'd0, stuff[4]};
           last <= ~last;
-          line <= line ^ (code == 3'd1);
+          line <= line ^ (code == 3'd1 && last);           // a stuffed 0 toggles the line, a stuffed 1 does not
         end
       end else begin
         left <= left - 32'd256 + {8'd0, due ? period : 24'd0} + {{8{pull[23]}}, pull};

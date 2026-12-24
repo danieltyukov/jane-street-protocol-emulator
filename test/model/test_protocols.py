@@ -3,13 +3,37 @@ import asyncio
 
 import pytest
 from conftest import needs_sigrok
-from protocols import buses, decoded, targets, uart
+from protocols import buses, decoded, promises, targets, uart
 from protocols.bench import ModelBench
 from protocols.devices import seconds, sigrok, uart_receive
 
 
 def run(scenario, *a, **kw):
     return asyncio.run(scenario(ModelBench, *a, **kw))
+
+
+def test_can_stuffed_ends():
+    run(decoded.can_stuffed_ends)
+
+
+@pytest.mark.parametrize("name", promises.CASES)
+def test_promise(name):
+    run(promises.promise, name)
+
+
+@pytest.mark.parametrize("seconds", promises.PAUSES)
+def test_edge_after_a_pause(seconds):
+    run(promises.edge_after_a_pause, seconds)
+
+
+@pytest.mark.parametrize("first", ["", "adv 1us", "adv 1us\n sync 64clk"])
+@pytest.mark.parametrize("seconds", promises.PAUSES)
+def test_action_after_a_pause(seconds, first):
+    run(promises.action_after_a_pause, seconds, first)
+
+
+def test_action_without_a_time():
+    run(promises.action_without_a_time)
 
 
 @pytest.mark.parametrize("baud", [9600, 115200, 921600, 3000000])

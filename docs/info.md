@@ -21,7 +21,8 @@ A host loads programs and exchanges words with them over SPI (mode 0, most signi
 of the clock for writing and an eighth for reading). A frame is a 16-bit header, `write (1 bit), 000, address
 (12 bits)`, then any number of 32-bit words. Reads have 8 idle bits after the header. While the header goes in, the
 status comes out: interrupt, mailbox taken, fault, flag set, running threads (4), words waiting for the host (3), the
-thread the first of them comes from (2), and `101`.
+thread the first of them comes from (2), and `101`. A read of `804` takes out at most as many words as the status in front of it
+counted; what comes after those is not a word.
 
 | Address | Contents |
 |---|---|
@@ -31,23 +32,43 @@ thread the first of them comes from (2), and `101`.
 | `801` | write: bits 3:0 start threads, 7:4 stop them. Read: 3:0 running, 7:4 faulted |
 | `802` | flags, cleared by writing ones: 3:0 late, 7:4 blur, 11:8 lost, 19:12 close (per pin). 21:20: the thread that was late first |
 | `804` | next word from the threads |
-| `805` | calibration: 7:0 output steps in half a clock, 17:8 input step in 1/16384 clock, 25:18 high part of the clock in 1/256 |
+| `805` | calibration: 7:0 four times the output steps in half a clock, 17:8 input step in 1/16384 clock, 25:18 high part of the clock in 1/256. Write it while no thread runs |
 | `806` | bit 3: the edge timers listen to the output of pin 2:0, for the calibration |
 | `808`-`80b` | start address of thread 0 to 3 |
-| `80c`-`80f` | a word for thread 0 to 3 |
+| `80c`-`80f` | a word for thread 0 to 3. There is one place: a word that nobody has fetched is replaced |
 | `810`-`817` | pin 0 to 7: bits 1:0 mode (0 input, 1 push-pull, 2 open drain, 3 push-pull while the neighbour pin is high), 18:8 skew, signed, in 1/256 clock |
 | `818` | time of the first late action |
 | `81c` | the clock counter |
 
-In the memories the address counts up with every word; at a register it stays.
+In the memories the address counts up with every word; at a register it stays. The host gets the turns that the threads leave:
+data memory cannot be reached while all four threads load and store without a pause for more than 30 instructions.
 
 ## How to test
 
-1. Hold `rst_n` low for a few clocks, with a 60 MHz clock. Any clock works; programs are assembled for the one in use.
+1. Hold `rst_n` low for a few clocks, with a 60 MHz clock. Programs are assembled for the clock in use. A slower one works too,
+   but below about 36 MHz (at the typical corner) the delay lines are shorter than half a clock, and edges between clocks lose their accuracy.
 2. Read address `800`. It returns `564e5231`.
 3. Calibrate. `Host.calibrate` in `tools/vernier/host.py` does it, and needs nothing connected.
 4. Assemble and load a program, for example `python -m vernier.asm programs/uart_tx.s` in `tools`, set the pin
    modes, start the thread, and send it words. `uart_tx` sends each as a character at 115200 baud on `uio[0]`.
+
+On the Tiny Tapeout demo board `tools/vernier/demoboard.py` does steps 1 to 4 from a PC. The board needs nothing but Tiny
+Tapeout's own MicroPython firmware:
+
+```python
+from vernier.asm import assemble
+from vernier.demoboard import Board
+with Board("/dev/ttyACM0", mhz=60) as chip:
+    host, do = chip.host, chip.do
+    do(host.check())
+    do(host.calibrate())
+    do(host.load(assemble(open("../programs/uart_tx.s").read())))
+    do(host.pin(0, "pp"))
+    do(host.start(0))
+    do(host.send(0, ord("V")))
+```
+
+It is tested against a stand-in for the board, because no board carries this chip yet.
 
 `programs/` holds a program per protocol, with its pins and host words described in the first lines.
 

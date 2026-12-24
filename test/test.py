@@ -3,6 +3,7 @@
 
 The same scenarios run on the reference model in test/model. This file also runs on the gate-level netlist.
 """
+import os
 import pathlib
 import shutil
 import sys
@@ -13,8 +14,9 @@ import cocotb
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, decoded, targets, uart  # noqa: E402
+from protocols import buses, decoded, promises, targets, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
+from vernier.host import FIFO, MAIL  # noqa: E402
 
 
 @cocotb.test()
@@ -68,6 +70,94 @@ next:   pin  3, r2
         assert abs(apart - fixed - skew) < 1
         assert max(abs(x) for x in (fixed, *rise_fall)) < w.match
         assert not await w.flags()
+
+
+@cocotb.test()
+@cocotb.parametrize(case=list(promises.CASES))
+async def promise(dut, case):
+    await promises.promise(Chip(dut), case)
+
+
+RTL = os.environ.get("GATES") != "yes"            # a netlist has no clock counter to move on
+
+
+@cocotb.test(skip=not RTL)
+@cocotb.parametrize(seconds=[0.1, 0.16, 0.2, 0.3])
+async def edge_after_a_pause(dut, seconds):
+    await promises.edge_after_a_pause(Chip(dut), seconds)
+
+
+@cocotb.test(skip=not RTL)
+@cocotb.parametrize(seconds=[0.1, 0.16, 0.2, 0.3], first=["", "adv 1us", "adv 1us\n sync 64clk"])
+async def action_after_a_pause(dut, seconds, first):
+    await promises.action_after_a_pause(Chip(dut), seconds, first)
+
+
+@cocotb.test()
+async def one_frame_per_word(dut):
+    """A host may fetch a word and learn from the status in front of it whether it was one. None gets lost, whenever it came."""
+    w = await Chip(dut).open(assemble("""
+next:   pop  r0
+        sync 10clk
+        adv  r0
+        wait 0
+        push r0
+        beq  r0, r0, next"""))
+    late = 0
+    for delay in range(0, 600, 13):
+        await w.host.write(MAIL, delay * 256)
+        got = []
+        for _ in range(4):
+            status, (word,) = await w.host._read(FIFO, 1)
+            got += [word] if status.words else []
+            late += not status.words
+        assert got == [delay * 256], f"after {delay} clocks: {got}"
+    assert late > 46, "no word came while a frame was on its way"
+
+
+@cocotb.test()
+async def first_late_time(dut):
+    """A thread that is late all the time, and a host that clears the flag at any moment: the time that comes with the flag is
+    always that of the first late action since then."""
+    w = await Chip(dut).open(assemble("again: sync 1clk\n pin 2, 0\n beq r0, r0, again"))
+    before = None
+    for wait in range(24):
+        await w._clocks(60 + wait)
+        await w.host.clear()
+        flags = await w.host.flags()
+        assert flags["late"] == 1 and flags["first_late"][0] == 0
+        assert flags["first_late"][1] != before, f"cleared {wait} clocks later, the time is still the old one"
+        before = flags["first_late"][1]
+
+
+@cocotb.test()
+async def clean_start(dut):
+    """A program finds nothing of the one before it: no settings, no registers, no word that nobody took."""
+    w = await Chip(dut).open(assemble(".thread 1\n cfg code, 1\n cfg stuff, 6\n cfg data, 2 | 1 << 7\n li r3, 5\n halt"))
+    await w.host.write(MAIL + 1, 0x1234)
+    await w.again(1, assemble("""
+.thread 1
+        push r3
+        cfg  period, 20clk
+        cfg  timed, 7
+        sync 32clk
+        li   r0, 0xf5
+        both r0, 8
+        get  r1
+        push r1
+        pop  r2
+        push r2
+        halt"""))
+    await w.play(5e-6)
+    assert w.words[1] == [0, 0xF5], w.words[1]
+    w.send([7], thread=1)
+    await w.play(20e-6, until=lambda: len(w.words[1]) == 3)
+    assert w.words[1] == [0, 0xF5, 7] and w.level(2) == 1
+
+
+@cocotb.test()
+async def action_without_a_time(dut):
+    await promises.action_without_a_time(Chip(dut))
 
 
 @cocotb.test()
@@ -127,6 +217,11 @@ async def ethernet(dut):
     chip = Chip(dut)
     chip.always = True          # after a calibration, which times edges on the pin that sends here and has to stop doing so
     await decoded.ethernet(chip)
+
+
+@cocotb.test()
+async def can_stuffed_ends(dut):
+    await decoded.can_stuffed_ends(Chip(dut))
 
 
 @cocotb.test()

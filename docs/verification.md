@@ -9,6 +9,8 @@ when it should: the broken versions below are part of the test suite.
 | Question | Method | Where |
 |---|---|---|
 | Does the RTL do what [isa.md](isa.md) says? | Random programs run on the RTL and on a reference model written from that page. Every finished instruction must agree in clock, thread, address, T and result, every output edge in its time, and memory and flags at the end | `test/lockstep` |
+| Do both understand the page correctly? | Small programs whose answers were worked out by hand from its sentences, on the model and on the chip | `test/protocols/promises.py` |
+| Is the line right in every setting? | 300 random combinations of line code, stuffing, bit order and bit period against a second description of the line, made of lists of bits | `test/model/test_line.py` |
 | Are the signals really the protocol? | Judged by sigrok's decoders and by models of the other device, on the reference model and again on the chip | `test/protocols`, `test/model`, `test/test.py` |
 | Does an edge land where it was asked to? | Unit benches of the edge placer and the edge timer at the step delays of the process corners, and at clock duty cycles from 33 to 67 % | `test/unit` |
 | Does the chip measure other devices correctly? | It measures a simulated device whose setup and hold times are known, from nothing but its answers, and has to find both to within 0.45 ns | `margins` in `test/test.py` |
@@ -23,16 +25,41 @@ when it should: the broken versions below are part of the test suite.
 input signals. The comparison includes sub-clock times: the RTL runs with modelled delay lines, and an edge has to
 be within one delay step of the time the model gives. Half of the runs also shift each pin by a random skew.
 
-The programs are also run in places that a chip reaches only after hours: with the clock counter just before it wraps, with T
-moved far from the present, and with threads stopped and started again in the middle of their work. A stored word that the
+The programs are also run in places that a chip reaches only after a while: with the clock counter just before it wraps, with T
+moved far from the present, after waits so long that T has to be taken along (every fourth program, on a chip where that
+happens after 64 clocks instead of 70 ms), and with threads stopped and started again in the middle of their work. A stored word that the
 design promises not to read in its first clock is unknown in that clock ([why](architecture.md#storage-in-latches)), so a
 broken promise shows up as a wrong result.
 
-Agreement alone says little if the programs never reach the difficult situations. So 18 small mistakes are put into the
+Agreement alone says little if the programs never reach the difficult situations. So 25 small mistakes are put into the
 design, one at a time, and the programs have to notice each: a comparison that ignores signs, a late limit one
-clock too short, a queue that does not wait when it is full, the wrong thread winning a shared pin, and so on. Three
-of them went unnoticed at first, and the generator was changed until they were caught. The last two are not invented: they
-are defects this design had.
+clock too short, a queue that does not wait when it is full, the wrong thread winning a shared pin, and so on. Five
+of them went unnoticed at first, and the generator was changed until they were caught. The last eight are not invented: seven are
+defects this design had, and one is a repair that would not have been enough.
+
+## What the random programs cannot see
+
+The model was written from the same page as the RTL, by the same author. If a sentence was misread, both are wrong in the same way
+and agree. That happened: at a time when 900 of 900 programs agreed, a second reading of the RTL against the page, sentence by
+sentence and with the model put aside, found six defects, four of them in the model as well. Each became a test first, which had to
+fail on the old design, and then a repair:
+
+| Defect | When |
+|---|---|
+| The first bit of an answer is thrown away as a stuffed one | `recv` right after a `both` that ended with a stuffed bit |
+| The first bit of the next word comes back inverted | the same with a toggling line code, when the stuffed bit is a 1 |
+| Clock recovery spoils pulse-width reception | `follow` set together with `code` 3 |
+| An old input edge hides the new one, or an action far too late waits another 0.14 s without a flag | a wait for the host between 0.14 and 0.28 s |
+| A word for the host is lost | the host reads it in the same frame as the status, and it arrives in between |
+| The time of the first late action is an old one | the host clears the flag in the clock of the next late action |
+
+The fourth had one cause for several symptoms: T fell so far behind that it looked like the future. Now a T that is far behind is
+taken along while its thread waits ([isa.md](isa.md#what-a-program-sees)). The same reading showed that `programs/can.s` acknowledged
+a bit too early when a checksum ends in five equal bits, one frame in 25.
+
+Since then there is a second description of what the bit engine puts on the line, which shares no code and no way of thinking with
+the first: it writes a word down as a list of bits, inserts the stuffed ones, and only then draws the levels. The old model
+fails 27 of its 300 tests.
 
 ## Proofs
 

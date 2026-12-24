@@ -565,6 +565,21 @@ class GameConsole:
                 world.drive(clock, 1, at(start + 24e-6 + i * 12e-6))
 
 
+def can_wire(ident, data):
+    """The bits of a CAN data frame as they are on the wire, stuffed, from the start bit to the end of the checksum."""
+    text = f"0{ident:011b}000{len(data):04b}" + "".join(f"{x:08b}" for x in data)
+    crc = 0
+    for c in text + "0" * 15:                    # long division by x^15 + x^14 + x^10 + x^8 + x^7 + x^4 + x^3 + 1
+        crc = crc << 1 | int(c)
+        crc ^= 0xC599 if crc >> 15 else 0
+    wire = ""
+    for c in text + f"{crc:015b}":
+        wire += c
+        if wire[-5:] in ("00000", "11111"):
+            wire += "10"[int(c)]
+    return wire
+
+
 def usb_crc(data, width, poly):
     """USB checksums go out most significant bit first and inverted. Returned with the first bit to send in bit 0."""
     crc = (1 << width) - 1

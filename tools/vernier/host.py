@@ -8,6 +8,7 @@ on the demo board. Where frame() never waits, sync() runs a method like an ordin
 import itertools
 
 from .asm import assemble
+from .isa import CFG
 
 IMEM, DMEM, REGS = 0x000, 0x400, 0x800
 ID, RUN, FLAGS, FIFO, CAL, LOOP, ENTRY, MAIL, PIN, LATE, NOW = (REGS + x for x in (
@@ -64,8 +65,17 @@ class Host:
             raise RuntimeError(f"no chip: identity is {got:08x}")
 
     async def load(self, program):
-        """Program memory is only reachable while a thread is stopped, so all are stopped first."""
-        await self.write(RUN, 0xF0)
+        """Stops all threads and loads a program, which then finds registers and settings as they are after a reset. The
+        levels of the pins and what data memory holds stay as they are."""
+        await self.write(RUN, 0xF0)                         # program memory can only be reached while a thread is stopped
+        await self.write(IMEM, *CLEAN.words)
+        await self.write(ENTRY, CLEAN.entry[0])
+        for t in (1, 2, 3):
+            await self.write(ENTRY + t, CLEAN.entry[1])
+        await self.write(MAIL, 0)                           # takes the place of a word that nobody fetched
+        await self.write(RUN, 0x0F)
+        while (await self.status()).running:
+            pass
         await self.write(IMEM, *program.words)
         for address in sorted(program.data):
             if address - 1 not in program.data:
@@ -135,6 +145,8 @@ class Host:
         return result
 
 
+CLEAN = assemble(".thread 0\n pop r0\n .thread 1\n" + "".join(f" cfg {x}, 0\n" for x in CFG)
+                 + "".join(f" li r{i}, 0\n" for i in range(8)) + " halt")
 SWEEP = """
 .thread 0
         cfg  timed, 8 | PIN

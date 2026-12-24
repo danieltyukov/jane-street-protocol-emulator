@@ -65,5 +65,13 @@ class ModelBench(World):
         self.run(seconds, until=done)
         self._collect()
 
+    async def pause(self, seconds):
+        await self.play(seconds)
+
+    async def again(self, thread, prog):
+        """The host loads another program and starts a thread that has halted."""
+        self.imem[:len(prog.words)] = prog.words
+        self.start(thread, prog.entry[thread], self.cycle + 1)
+
     async def flags(self, thread=0):
         return self.threads[thread].flags | ({"close"} if any(self.slips) else set())

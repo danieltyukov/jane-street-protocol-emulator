@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Sentences of docs/isa.md that no protocol test depends on, each as a program with an answer worked out by hand.
+
+The random programs of test/lockstep compare the chip with the model and so cannot find a mistake that both make. These can.
+"""
+from .bench import assemble
+
+
+# Thread 1 plays the device: it answers on the same pin, six bits after thread 0 has begun.
+ANSWER = """
+.thread 0
+        cfg  period, 20clk
+        cfg  data, 0
+        cfg  timed, {timed}
+        cfg  code, {code}
+        cfg  stuff, {stuff}
+        cfg  clock, {clock}
+        li   r7, 0
+        sync 100clk
+        gett r2
+        st   r2, [r7]
+        signal 2
+        li   r0, {word}
+        both r0, 5
+        recv 8
+        get  r1
+        push r1
+        halt
+.thread 1
+        cfg  period, 20clk
+        cfg  data, 0
+        cfg  code, {code}
+        li   r7, 0
+        await
+        ld   r2, [r7]
+        sett r2
+        adv  6 * 20clk
+        li   r1, {answer}
+        send r1, 8
+        halt
+"""
+
+ECHO = """
+        cfg  period, {period}
+        cfg  code, {code}
+        cfg  high0, 0.35us
+        cfg  high1, 0.7us
+        cfg  stuff, {stuff}
+        cfg  data, 0
+        cfg  timed, {timed}
+        cfg  follow, {follow}
+        sync 100clk
+        li   r0, {first}
+        both r0, 5
+        li   r0, 0x5a3c96
+        both r0, 24
+        get  r1
+        push r1
+        halt
+"""
+
+# name: (source, words for the host)
+CASES = {
+    # A stuffed bit that the chip sent behind the last bit of a `both` is not taken out of the answer.
+    "answer after a stuffed bit, equal bits": (ANSWER.format(clock=0, timed=7, code=0, stuff=16 | 5, word=0, answer=0xB2), [0xB2]),
+    "answer after a stuffed bit, ones": (ANSWER.format(clock=0, timed=7, code=0, stuff=5, word=31, answer=0xB2), [0xB2]),
+    "answer after a stuffed bit, timed pin": (ANSWER.format(clock=0, timed=0, code=0, stuff=16 | 5, word=31, answer=0x4D), [0x4D]),
+    "answer after a stuffed bit, with a clock": (ANSWER.format(clock="8 | 1", timed=7, code=0, stuff=16 | 5, word=0, answer=0xB2), [0xB2]),
+    # The same bits come back in every code, also when the stuffed bit does not toggle the line.
+    "toggling code, five zeros stuffed": (ECHO.format(period="20clk", code=1, stuff=16 | 5, timed=7, follow=0, first=0), [0x5A3C96]),
+    "toggling code, five ones stuffed": (ECHO.format(period="20clk", code=1, stuff=16 | 5, timed=7, follow=0, first=31), [0x5A3C96]),
+    "toggling code, ones counted": (ECHO.format(period="20clk", code=1, stuff=5, timed=7, follow=0, first=31), [0x5A3C96]),
+}
+# Clock recovery has no meaning for pulse widths, and must not harm them.
+for follow in range(8):
+    CASES[f"pulse widths, follow {follow}"] = (ECHO.format(period="1.25us", code=3, stuff=0, timed=0, follow=follow, first=21), [0x5A3C96])
+
+
+async def promise(bench, name):
+    source, words = CASES[name]
+    w = await bench.open(assemble(source))
+    await w.play(100e-6, until=lambda: len(w.words[0]) >= len(words))
+    assert w.words[0] == words, f"{name}: {[hex(x) for x in w.words[0]]}, not {[hex(x) for x in words]}"
+    assert not await w.flags()
+
+
+PAUSES = [0, 0.1, 0.139, 0.141, 0.2, 0.3]        # s; half the range of the clock counter is 0.14
+
+
+async def edge_after_a_pause(bench, seconds):
+    """A pulse during a long wait for the host is old when the program goes on, however long the wait was."""
+    w = await bench.open(assemble("""
+        cfg  timed, 8 | 3
+        sync 10clk
+        pop  r0
+        sync 0
+        li   r7, 100us
+        edge r1, fall, r7, none
+        now  r2
+        sub  r2, r2, r1
+        push r2
+        halt
+none:   push r7
+        halt"""), modes={3: "in"})
+    w.drive(3, 0, w.now + w.units(1e-6))
+    w.drive(3, 1, w.now + w.units(2e-6))
+    await w.play(4e-6)
+    await w.pause(seconds)
+    w.send([0])
+    await w.play(5e-6 + 2 * w.latency)
+    assert not w.words[0], "the old edge was used, or hid the new one until the limit"
+    w.drive(3, 0)
+    await w.play(120e-6, until=lambda: w.words[0])
+    assert w.words[0] and w.words[0][0] < 40 * 256, f"after {seconds} s the edge was not seen: {w.words[0]}"
+    assert not await w.flags()
+
+
+async def action_after_a_pause(bench, seconds, first):
+    """An action at a time long gone happens at once and is flagged; `sync` opens a lead whatever `adv` did before."""
+    w = await bench.open(assemble(f"""
+        sync 10clk
+        pop  r0
+        {first}
+        pin  1, 0
+        gett r1
+        now  r2
+        sub  r1, r1, r2
+        push r1
+        halt"""))
+    await w.play(4e-6)
+    await w.pause(seconds)
+    w.send([0])
+    await w.play(20e-6, until=lambda: w.words[0] and w.level(0) == 0)
+    assert w.level(0) == 0, f"after {seconds} s the pin did not move"
+    if "sync" in first:
+        assert not await w.flags() and 0 < w.words[0][0] <= 64 * 256, f"T was {w.words[0][0] / 256} clocks ahead"
+    elif seconds:
+        assert await w.flags() == {"late"}
+
+
+async def action_without_a_time(bench):
+    """Until a program sets T, T counts as passed: an action happens at once, with the flag, wherever T was left."""
+    w = await bench.open(assemble("""
+.thread 0
+        now  r1
+        liw  r2, 100ms
+        add  r1, r1, r2
+        sett r1
+        halt
+.thread 1
+        halt"""))
+    await w.play(3e-6)
+    await w.again(0, assemble("pin 1, 0\n halt"))
+    await w.play(3e-6)
+    assert w.level(0) == 0 and await w.flags() == {"late"}

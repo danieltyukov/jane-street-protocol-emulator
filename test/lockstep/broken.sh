@@ -8,9 +8,9 @@ rc=0
 while IFS='|' read -r name file edit; do
   rm -rf "${O:?}/src"; cp -r src "$O/src"; sed -i "$edit" "$O/src/$file"
   cmp -s "src/$file" "$O/src/$file" && { echo "FAIL edit no longer applies: $name"; rc=1; continue; }
-  if out=$(python3 test/lockstep/run.py --src "$O/src" --seeds "${SEEDS:-24}" --detailed 0 --jobs "${JOBS:-5}" 2>&1); then
+  if out=$(python3 test/lockstep/run.py --src "$O/src" --seeds "${SEEDS:-40}" --detailed 0 --jobs "${JOBS:-5}" 2>&1); then
     echo "FAIL not caught: $name"; rc=1
-  elif n=$(grep -c '^seed' <<< "$out"); then echo "caught by $n programs: $name"
+  elif [[ $out =~ ([0-9]+)\ of\ ([0-9]+)\ programs\ agree ]]; then echo "caught by $((BASH_REMATCH[2] - BASH_REMATCH[1])) programs: $name"
   else echo "FAIL the run itself failed: $name"; rc=1; fi
 done <<'LIST'
 signed comparison ignores the signs|vn_core.v|s/lt = differ\[31\] ? x_a\[31\] : ltu/lt = ltu/
@@ -31,5 +31,12 @@ T is read a clock too early|vn_core.v|s/T_t <= 2'd1;/T_t <= 2'd2;/
 sample taken on the clock before|project.v|s/pins5 = seen\[47:40\]/pins5 = seen[39:32]/
 a word whose last bits fall just short of a stuffed one never ends|vn_core.v|s/bit_end = park || (\(.*\) \&\& !parks);/bit_end = \1 \&\& (park || !parks);/
 an action that waited too long looks punctual again with a skew|vn_pins.v|s/{~soon\[4\], soon\[3:0\]}/now[4:0]/
+a T long gone is left behind|vn_core.v|s/t_we = on \&\& far;/t_we = 1'b0;/
+a T that counts as passed is forgotten after one turn|vn_core.v|s/past\[t\] <= t_we ? 1'b0 : is_past;/past[t] <= 1'b0;/
+an action before the first sync is taken for an early one|vn_core.v|s/act_v \&\& (past_was || ahead/act_v \&\& (ahead/
+the bit after a stuffed one is lost|vn_core.v|s/assign rx_gone   = .*/assign rx_gone   = tx;/
+the clock's return hides that a stuffed bit was sent|vn_core.v|s/else if (on \&\& tx \&\& rx \&\& bit_ok \&\& owed \&\& over) sent_on\[t\] <= 1'b1;/else if (on \&\& rx \&\& bit_ok) sent_on[t] <= tx \&\& owed \&\& over;/
+a stuffed 1 toggles the line|vn_rx.v|s/code == 3'd1 \&\& last);/code == 3'd1);/
+clock recovery moves the sample of a pulse width|vn_rx.v|s/code != 3'd3 \&\& d/d/
 LIST
 exit $rc

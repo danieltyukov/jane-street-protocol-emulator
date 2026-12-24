@@ -50,6 +50,9 @@ Each thread has a time cursor T.
   falls" is then exact, however long the thread took to notice the edge.
 - `send` and `recv` hand a word to the bit engine, starting at T, and move T past it.
 
+A T that lies more than half the range of the counter behind, 0.14 s, would look like the future. Only a wait for the host or
+for another thread can take that long without the program knowing, so there the hardware keeps T within reach of the present.
+
 If an action reaches the pin stage too late to happen on time, it still happens, but never in silence: the
 thread's late flag is set and the host can read which action it was. [isa.md](isa.md) has every instruction.
 
@@ -64,8 +67,8 @@ The threads take turns, so between two instructions of one thread lie three cloc
 | 3 | registers are read, and with them all that only this thread can change: T, its settings and the state of its bits. T is already compared with the clock |
 | 4 | the instruction executes, or finds that it has to wait and tries again in the thread's next turn |
 
-At 60 MHz a clock is short in this process: at 1.08 V and 125 C a 32-bit addition takes 6 to 7 ns of it. Reading T in clock 3
-saves one of the two additions that decide whether an instruction may go on. The one thing that can still change after
+At 60 MHz a clock is short in this process: at 1.08 V and 125 C there is no room for two 32-bit additions in a row and the
+decision that follows them. Reading T in clock 3 saves one of the two. The one thing that can still change after
 that is the queue of input edges. An edge that arrives in clock 3 is handed on past the queue, so `edge` sees it as early
 as it would have without the shortcut.
 
@@ -98,7 +101,7 @@ The delay of a step varies more than two to one with voltage, temperature and pr
 do. The chip measures itself, with nothing connected:
 
 1. The edge timer listens to the placer of a pin, inside the chip.
-2. A small program on the chip sends edges at 32 fractions of a clock and returns the measured times.
+2. A small program on the chip sends edges at 128 fractions of a clock and returns the measured times.
 3. The host fits three numbers and writes them back: output steps per half clock, the length of an input step,
    and **where the falling clock edge is**. The last one matters because a clock is rarely symmetrical, least of all one
    divided by three, and the placer uses both of its edges.

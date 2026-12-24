@@ -42,8 +42,8 @@ top group of taps ignored|timer|PULSE=0|s/for (g = 7;/for (g = 3;/
 short pulses not reported|timer|PULSE=1|s/blur     <= .*/blur <= 1'b0;/
 blur without its margin|timer|PULSE=0|s/units < 11'd232/units < 11'd300/
 LIST
-i=$((i+1)); cp -r src "$O/passed"; sed -i 's/past\[t\] <= t_we ? 1.b0 : is_past;/past[t] <= 1'"'"'b0;/' "$O/passed/vn_core.v"
-echo "a T that has passed is forgotten in a long pause" > "$O/bad$i.name"
+i=$((i+1)); cp -r src "$O/passed"; sed -i 's/past\[t\] <= t_we ? 1.b0 : is_past;/past[t] <= 1'"'"'b0;/;s/t_we = on && far;/t_we = 1'"'"'b0;/' "$O/passed/vn_core.v"
+echo "a T that has passed is forgotten in a long pause, and not taken along either" > "$O/bad$i.name"
 cmp -s src/vn_core.v "$O/passed/vn_core.v" && { echo "FAIL edit no longer applies: the long pause"; rc=1; }
 slot; pause "bad$i.run" 5 "$O/passed" &
 wait

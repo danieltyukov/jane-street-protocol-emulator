@@ -31,7 +31,7 @@ module tt_um_danieltyukov_protocol_emulator (
   always @(posedge clk or negedge rst) if (!rst) view <= 24'hfffffc; else view <= view + 24'd1;
 
   // ---- memories, shared with the host
-  wire        h_req, h_we, h_gnt, reg_we, reg_read, imem_busy, d_en, d_we;
+  wire        h_req, h_we, h_gnt, h_idle, reg_we, reg_read, imem_busy, d_en, d_we;
   wire [10:0] h_addr;
   wire [31:0] h_wdata, reg_wdata, imem_q, dmem_q, d_wdata;
   wire [4:0]  reg_addr;
@@ -67,7 +67,7 @@ module tt_um_danieltyukov_protocol_emulator (
 
   wire [3:0]  running, fault, act_full, act_empty, rx_busy, rx_moves, rx_msb_was, edge_v, edge_level, set_timed, set_stuff, crc_v, crc_bit;
   wire [1:0]  x_t, r_t, rx_t;          // the threads that execute now, next, and now
-  wire        act_v, act_two, act_bit, act_late, rx_start, rx_only, rx_msb, edge_pop, push_v, mail_take;
+  wire        act_v, act_two, act_bit, act_late, rx_start, rx_only, rx_gone, rx_msb, edge_pop, push_v, mail_take;
   wire [31:0] act_time, rx_first, push_data;
   wire [7:0]  act_mask, act_value;
   wire [5:0]  rx_count;
@@ -88,7 +88,7 @@ module tt_um_danieltyukov_protocol_emulator (
   vn_host u_host (.clk(clk), .rst_n(rst), .sck(ui_in[0]), .mosi(ui_in[1]), .cs_n(ui_in[2]), .miso(uo_out[0]),
                   .mem_req(h_req), .mem_we(h_we), .mem_addr(h_addr), .wdata(h_wdata), .mem_gnt(h_gnt),
                   .mem_rvalid(|h_rd), .mem_rdata(h_rd[1] ? dmem_q : imem_q),
-                  .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read),
+                  .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read), .between(h_idle),
                   .status({uo_out[1], mail_v != 4'd0, uo_out[7:6], running, out_n, out[33:32], 3'b101}));
 
   wire [3:0]  tm_edge, tm_level, tm_blur, lost_now, quiet;
@@ -104,7 +104,7 @@ module tt_um_danieltyukov_protocol_emulator (
       .start(start), .stop(stop), .entry(entry), .running(running), .fault(fault),
       .ex_thread(x_t), .act_v(act_v), .act_time(act_time), .act_mask(act_mask), .act_value(act_value), .act_two(act_two),
       .act_bit(act_bit), .act_late(act_late), .act_full(act_full), .act_empty(act_empty),
-      .rx_start(rx_start), .rx_first(rx_first), .rx_count(rx_count), .rx_busy(rx_busy), .rx_only(rx_only),
+      .rx_start(rx_start), .rx_first(rx_first), .rx_count(rx_count), .rx_busy(rx_busy), .rx_only(rx_only), .rx_gone(rx_gone),
       .rx_msb(rx_msb), .rx_thread(rx_t), .rx_data(rx_data[32*rx_t+:32]), .rx_left(rx_left[32*rx_t+:32]), .rx_moves(rx_moves[rx_t]),
       .rx_got(rx_got[6*rx_t+:5]), .rx_msb_was(rx_msb_was[rx_t]), .set_timed(set_timed), .set_stuff(set_stuff),
       .cursor(cursor), .rd_thread(r_t), .next_edge_v(edge_v[r_t]), .next_edge_level(edge_level[r_t]),
@@ -127,13 +127,19 @@ module tt_um_danieltyukov_protocol_emulator (
         .quiet(quiet[g]),
         .edge_pop(edge_pop && x_t == g[1:0]), .next_edge_v(edge_v[g]), .next_edge_level(edge_level[g]), .next_edge_time(edge_time[32*g+:32]),
         .lost(lost_now[g]), .start(rx_start && x_t == g[1:0]), .start_left(rx_first), .start_count(rx_count),
-        .start_only(rx_only), .start_msb(rx_msb), .stuff_clear(set_stuff[g]), .busy(rx_busy[g]), .data(rx_data[32*g+:32]),
+        .start_only(rx_only), .start_gone(rx_gone), .start_msb(rx_msb), .stuff_clear(set_stuff[g]), .busy(rx_busy[g]), .data(rx_data[32*g+:32]),
         .left(rx_left[32*g+:32]), .got(rx_got[6*g+:6]), .msb(rx_msb_was[g]), .moves(rx_moves[g]), .crc_v(crc_v[g]), .crc_bit(crc_bit[g]),
         .period(s_period[24*g+:24]), .timed(s_timed[7*g+:7]), .code(s_code[3*g+:3]),
         .stuff(s_stuff[5*g+:5]), .follow(s_follow[3*g+:3]));
   end endgenerate
 
-  wire out_pop = reg_read && reg_addr == 5'h04 && out_n != 3'd0;
+  // A word leaves only if the status in front of the same frame has counted it, or the host could not know that it is one.
+  reg  [2:0] told;
+  wire out_pop = reg_read && reg_addr == 5'h04 && told != 3'd0;
+  always @(posedge clk or negedge rst)
+    if (!rst)         told <= 3'd0;
+    else if (h_idle)  told <= out_n;
+    else if (out_pop) told <= told - 3'd1;
   reg  [33:0] out_h;
   always @(posedge clk) out_h <= {x_t, push_data};
   vn_store #(.W(34)) u_out (.clk(clk), .rst_n(rst), .we(push_v ? 4'd1 << out_tail : 4'd0), .d({x_t, push_data}), .held(out_h), .q(out_q));
@@ -157,6 +163,7 @@ module tt_um_danieltyukov_protocol_emulator (
     assign {skew[11*g+:11], mode[2*g+:2]} = pin_set[13*g+:13];
   end endgenerate
 
+  wire [3:0] late_kept = late & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[3:0] : 4'd0);
   always @(posedge clk or negedge rst)
     if (!rst) begin
       start <= 4'd0; stop <= 4'd0; late <= 4'd0; blur <= 4'd0; lost <= 4'd0; close <= 8'd0; mail_v <= 4'd0;
@@ -168,13 +175,13 @@ module tt_um_danieltyukov_protocol_emulator (
       out_head <= out_head + {1'd0, out_pop};
       out_tail <= out_tail + {1'd0, push_v};
       if (mail_take) mail_v[x_t] <= 1'b0;
-      if (act_late && late == 4'd0) begin late_time <= cursor; late_who <= x_t; end
+      if (act_late && late_kept == 4'd0) begin late_time <= cursor; late_who <= x_t; end
       if (reg_we) casez (reg_addr)
         5'h01: begin start <= reg_wdata[3:0]; stop <= reg_wdata[7:4]; end
         5'b011??: mail_v <= 4'd1 << reg_addr[1:0];
         default: ;
       endcase
-      late  <= (late  & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[3:0]   : 4'd0)) | ({3'd0, act_late} << x_t);
+      late  <= late_kept | ({3'd0, act_late} << x_t);
       blur  <= (blur  & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[7:4]   : 4'd0)) | (tm_blur & running & ~quiet & {s_timed[24], s_timed[17], s_timed[10], s_timed[3]});
       lost  <= (lost  & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[11:8]  : 4'd0)) | lost_now;
       close <= (close & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[19:12] : 8'd0)) | close_now | slip_now;

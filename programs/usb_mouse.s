@@ -113,7 +113,7 @@ give:   ld   r3, [r6]
         ld   r4, [r6 + 1]
         ld   r5, [r6 + 2]
         ld   r3, [r6 + 3]
-        adv  4.5 * BIT
+        adv  5 * BIT
         pin  DP | DM | DRIVE, DM | DRIVE
         adv  BIT
         li   r1, 0x80
@@ -192,7 +192,7 @@ empty:  recv 16
 ; ---- one of the short answers, in r3
 answer: cfg  feed, 0
         cfg  stuff, 6
-        adv  4.5 * BIT
+        adv  5 * BIT                     ; two bits after its end, even if a stuffed bit comes first
         pin  DP | DM | DRIVE, DM | DRIVE
         adv  BIT
         li   r1, 0x80

@@ -17,6 +17,8 @@ VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 ifneq ($(DELAYS),detailed)
 COMPILE_ARGS    += -DVN_FAST
 endif
+# Stored words that nobody may read in their first clock are unknown in it, as src/vn_store.v explains.
+COMPILE_ARGS    += -DVN_SETTLE
 
 else
 

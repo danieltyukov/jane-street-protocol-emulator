@@ -9,7 +9,7 @@ import os
 import cocotb
 from cocotb.clock import Clock
 from cocotb.simtime import get_sim_time
-from cocotb.triggers import First, ReadWrite, Timer
+from cocotb.triggers import First, ReadOnly, ReadWrite, RisingEdge, Timer
 from vernier.host import CAL, Host
 
 PERIOD = 16666                       # ps
@@ -158,6 +158,24 @@ class Chip:
                 await self.host.write(0x80C + waiting[0], self.queue[waiting[0]].pop(0))
             elif not waiting:
                 await self._clocks(30)
+
+    async def pause(self, seconds):
+        """A long wait, by moving the chip's clock counter on in jumps, with some ordinary clocks after each."""
+        chip, left = self.dut.user_project, round(seconds * self.clock)
+        while left:
+            jump = min(left, 1 << 20)
+            await RisingEdge(self.dut.clk)
+            await ReadOnly()
+            now, view = int(chip.now.value), int(chip.view.value)
+            await Timer(2, "ns")
+            chip.now.value, chip.view.value = now + jump & 0xFFFFFF, view + jump & 0xFFFFFF
+            await self._clocks(100)
+            left -= jump
+
+    async def again(self, thread, prog):
+        """The host loads another program and starts a thread that has halted."""
+        await self.host.load(prog)
+        await self.host.start(thread)
 
     async def flags(self, thread=0):
         f = await self.host.flags()

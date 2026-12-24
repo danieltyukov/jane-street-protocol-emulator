@@ -31,7 +31,7 @@ def ceil_clock(t):
 class Thread:
     def __init__(self, tid):
         self.id, self.pc, self.r, self.T = tid, 0, [0] * 8, 0
-        self.past = True                          # T lies behind the present; stays set until T is written
+        self.past = self.was_past = True          # T lies behind the present; stays set until T is written
         self.cfg = [0] * 32
         self.running, self.event, self.flags, self.late_time = False, False, set(), None
         self.slots, self.waits = 1, None          # instruction slots until the next step; since when it waits for a word
@@ -42,6 +42,7 @@ class Thread:
         self.rx_run, self.rx_last, self.rx_line, self.plan = 0, 1, 1, 0
         self.muted, self.popped, self.started, self.halted = -1, -1, -1, -1        # clocks
         self.msb, self.was_full = 0, -1
+        self.sent_on = False                             # the stuffed bit after the last `both` has been sent
         self.seen_edge = (-1, 0, 1)                      # last edge of its timer: (clock, time, level)
         self.was = (-1, 0, 0)                            # sampler before the latest change: (clock, next, todo)
 
@@ -90,6 +91,7 @@ class World:
         self.dmem = [program.data.get(i, 0) for i in range(isa.DMEM_WORDS)]
         self.clock = clock or program.clock
         self.now, self._heap, self._seq = 0, [], 0
+        self.far = 1 << 29                             # a waiting thread's T is at most twice this behind
         self.threads = [Thread(i) for i in range(4)]
         self.mail = [Mailbox(partial(self._arrived, t)) for t in self.threads]
         self.from_host, self.to_host = self.mail[0], deque()
@@ -298,7 +300,7 @@ class World:
 
     def _push_action(self, t, mask, value, two=False, bit=0):
         time, soonest = t.T, (self.cycle + LEAD) * UNITS & M32
-        if before(time, soonest):
+        if t.past or before(time, soonest):
             if "late" not in t.flags:
                 t.late_time = time
             t.flags.add("late")
@@ -323,7 +325,7 @@ class World:
                 t.edges.append((when, level))
         follow, c = t.cfg[11] & 7, t.cfg[3]
         _, nxt, todo = t.was if t.was[0] == self.cycle else (0, t.next, t.todo)
-        if follow and todo and c & 7 == c >> 4 & 7:
+        if follow and todo and c & 7 == c >> 4 & 7 and t.cfg[4] & 7 != 3:
             half, quarter, man = t.cfg[0] // 2, t.cfg[0] // 4, t.cfg[4] & 7 == 2
             d = signed(when - nxt)
             if -t.cfg[0] <= d < 0:
@@ -388,9 +390,10 @@ class World:
             t.sampler(self.cycle + 1, next=t.T + self._mid(t), todo=count)
             t.got, t.data, t.msb, t.started = 0, 0, msb, self.cycle + 1
             t.moves = bool(not tx and (stuff or t.cfg[11] & 7))
-            if tx and stuff and t.rx_run >= stuff:                 # the stuff bit we owed went out before this start
+            if (tx or t.sent_on) and stuff and t.rx_run >= stuff:   # the stuff bit we owed went out before this start
+                t.rx_line ^= code == 1 and t.rx_last                # a 0 toggles the line, a 1 does not
                 t.rx_run, t.rx_last = int(equal), t.rx_last ^ 1
-                t.rx_line ^= code == 1
+            t.sent_on = False
             self._plan(t, self.cycle + 2)
         parks = tx and sck >> 3 & 1 and not sck >> 5 & 1
         km = 1 << (sck & 7) if sck >> 3 & 1 else 0
@@ -399,6 +402,7 @@ class World:
             return True
         if tx:
             if owed:
+                t.sent_on |= rx and over
                 bit = 1 - t.last if equal else 0
             else:
                 bit = word >> (count - 1 - t.n if msb else t.n) & 1
@@ -419,13 +423,27 @@ class World:
         if self.mail[t.id] and t.waits is not None:
             since, t.waits = t.waits, None
             slot = since + ((self.now - since) // (4 * UNITS) + 1) * 4 * UNITS
-            t.past = t.past or signed(t.T - since) <= slot - since
+            T = since + signed(t.T - since)                        # as a number that does not wrap
+            while T + 2 * self.far < slot - 4 * UNITS:             # what `_follow` did in the slots before
+                s = since + ((T + 2 * self.far - since) // (4 * UNITS) + 1) * 4 * UNITS
+                if s >= slot:
+                    break
+                T = s - self.far
+            t.past = t.past or T <= slot
+            t._T = T & M32
             self.at(slot, self._step, t, phase=STEP)
+
+    def _follow(self, t):
+        """Waiting for others can take any time, and half the range behind the present T would look like the future."""
+        ahead = signed(t.T - self.now)
+        if (t.was_past or ahead < 0) and not -2 * self.far <= ahead < 0:
+            t._T = self.now - self.far & M32
 
     # -- instructions
     def _step(self, t):
         if not t.running:
             return
+        t.was_past = t.past
         if not before(self.now & M32, t.T):
             t.past = True
         pc, stale, first = t.pc, t.stale(), t.edges[0] if t.edges else None
@@ -521,7 +539,7 @@ class World:
             t.was_timed = t.cfg[3]
             t.cfg[i] = v & {0: 0xFFFFFF, 1: 255, 2: 63, 3: 127, 4: 7, 5: 0xFFFFF, 6: 0xFFFFF, 7: 31, 10: 3, 11: 7}.get(i, M32)
             if i == 3:
-                t.was_full = self.cycle + 1 if t.was_timed >> 3 & 1 and len(t.edges) >= DEPTH else -1
+                t.was_full = self.cycle + 1 if t.was_timed >> 3 & 1 and len(t.edges) - t.stale() >= DEPTH else -1
                 t.edges.clear()
                 t.muted = self.cycle + MUTE
                 if not self.replay:
@@ -543,10 +561,12 @@ class World:
             if t.moves:
                 t.T = t.next - self._mid(t)
         elif name == "push":
+            self._follow(t)
             if len(self.to_host) >= DEPTH:
                 return None
             self.to_host.append((t.id, a))
         elif name == "pop":
+            self._follow(t)
             if not self.mail[t.id]:
                 if not (self.replay or t.edges or t.cfg[3] >> 3 & 1):
                     t.waits = self.now
@@ -556,6 +576,7 @@ class World:
             for o in self.threads:
                 o.event |= bool(imm >> o.id & 1)
         elif name == "wfs":
+            self._follow(t)
             if not t.event:
                 return None
             t.event = False

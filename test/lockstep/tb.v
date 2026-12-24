@@ -12,6 +12,10 @@ module tb;
   tt_um_danieltyukov_protocol_emulator dut (.ui_in(8'h04), .uo_out(uo_out), .uio_in(pad), .uio_out(uio_out),
       .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
 
+`ifdef FAR
+  defparam dut.u_core.FAR = `FAR;                  // a short memory for a T long gone, so that short programs see it
+`endif
+
   real zero = 0;                                   // when clock was 0
   reg  [23:0] base;                                // the chip's clock counter starts here, so that it can run over
   wire [23:0] clock = dut.now - base;
@@ -67,7 +71,7 @@ module tb;
       f_we = 1; f_addr = {3'b011, f_word[9:8]};
       $fwrite(f, "W %0d %0d %h\n", clock, f_word[9:8], f_word);
     end
-    if (clock % 48 == 24 && dut.out_n != 0) begin
+    if (clock % 48 == 24 && dut.told != 0) begin
       f_read = 1; f_addr = 5'h04;
       $fwrite(f, "O %0d %0d %h\n", clock, dut.out[33:32], dut.out[31:0]);
     end

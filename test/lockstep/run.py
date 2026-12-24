@@ -27,6 +27,9 @@ from vernier.asm import assemble  # noqa: E402
 from vernier.model import World  # noqa: E402
 
 
+NEAR = 13                                     # 32 clocks instead of 35 ms
+
+
 def thread_source(rng, tid, length, shared):
     """A thread that mixes everything. r7 is kept as a time limit, r6 as a loop counter."""
     pins = [tid, tid + 4]                    # threads share pins now and then, to test who goes first
@@ -62,7 +65,8 @@ def thread_source(rng, tid, length, shared):
         yield f"cfg high0, {rng.randrange(600, max(601, period // 2))}"
         yield f"cfg high1, {rng.randrange(600, max(601, period - 520))}"
         yield f"cfg stuff, {stuff}"
-        yield f"cfg timed, {timer | 8 | (timer if same else rng.randrange(8)) << 4}"
+        sampled = pins[0] if rng.random() < 0.4 else timer if same else rng.randrange(8)     # often what the thread sends
+        yield f"cfg timed, {timer | 8 | sampled << 4}"
         yield f"cfg follow, {rng.choice([0, 0, 1, 2, 3])}"
         width = rng.choice([5, 8, 15, 16, 32])
         yield f"liw r0, top({rng.getrandbits(width) | 1}, {width})"
@@ -92,6 +96,13 @@ def thread_source(rng, tid, length, shared):
         if rng.random() < 0.04:              # an action queued behind a later one, so that its time passes while it waits
             L += [f"sync {rng.randrange(32, 48)}clk", f"adv {rng.randrange(256)}", "gett r4", f"add r3, r4, {rng.randrange(256, 15000)}", "sett r3",
                   f"pin {1 << pins[0]}, {rng.randrange(256)}", "sett r4", f"pin {rng.choice([mask, 1 << pins[1]])}, {rng.randrange(256)}", "sett r3"]
+            continue
+        if rng.random() < 0.05:              # a word that ends with a stuffed bit, and what comes after it
+            limit = rng.choice([2, 3, 5, 6])
+            L += [f"cfg period, {rng.randrange(1024, 1800)}", f"cfg data, {pins[0]}", f"cfg code, {rng.randrange(2)}",
+                  f"cfg clock, {rng.choice([0, 8 | pins[1]])}", f"cfg timed, {pins[0] << 4 | rng.choice([0, 8]) | rng.choice([pins[0], 7])}",
+                  f"cfg stuff, {limit | rng.choice([0, 16])}", f"sync {rng.randrange(20, 60)}clk", f"li r0, {rng.randrange(-1, 1)}",
+                  f"both r0, {limit * rng.randrange(1, 3)}", f"{rng.choice(['both r1,', 'recv'])} {rng.randrange(1, 12)}", "get r2", "cfg clock, 0"]
             continue
         k = rng.random()
         if k < 0.30:
@@ -140,6 +151,10 @@ def thread_source(rng, tid, length, shared):
             L += [f"push {reg()}" for _ in range(rng.choice([1, 1, 7]))]      # the queue holds four
         elif k < 0.98:
             L += [f"pop {reg()}" for _ in range(rng.choice([1, 2]))]
+            if rng.random() < 0.5:           # T after the wait
+                L += rng.choice([[f"gett {reg()}"], [f"adv {rng.randrange(4000)}", f"pin {mask}, {rng.randrange(256)}"],
+                                 [f"edge {reg()}, either, r7, s{tid}_{label}", f"s{tid}_{label}: gett {reg()}"]])
+                label += 1
         elif k < 0.985:
             L += ["gett r4", f"add r4, r4, {rng.randrange(-300, 3000)}", "sett r4"]
         elif k < 0.99:
@@ -153,7 +168,8 @@ def thread_source(rng, tid, length, shared):
 
 def stimulus(rng, cycles):
     out = []
-    for p in range(8):
+    quiet = rng.choice([0, 0, 0x0F, 0xF0])          # pins that nothing outside touches, so that a thread hears itself
+    for p in (x for x in range(8) if not quiet >> x & 1):
         t, v = rng.randrange(6000, 20000), 1
         gap = rng.choice([1500, 4000, 20000, 200000])
         while t < cycles * 256:
@@ -184,6 +200,8 @@ def compare(seed, cycles, exe, keep, detailed=None):
         apart = random.Random(f"skew {seed}")                     # every other program runs with skewed pins
         skew = [apart.choice([apart.randrange(-1024, 1024), apart.randrange(-1024, 1024), -1024, 1023]) if seed % 2 else 0 for _ in range(8)]
         entry = sum(pc << 9 * t for t, pc in prog.entry.items())
+        near = seed % 4 == 3                                      # these run on a chip with a short memory for a T long gone
+        exe, detailed = (x and f"{x}_near" if near else x for x in (exe, detailed))
         again = random.Random(f"restart {seed}")                  # and two of three have threads stopped and started
         t_stop, stops, t_start, starts = 0, 0, 0, 0
         base = again.choice([0, (1 << 24) - again.randrange(20, cycles), again.randrange(1 << 24)]) & ~3    # of the clock counter
@@ -217,6 +235,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
         if starts >> t & 1:
             w.start(t, prog.entry[t], t_start)
     w.dmem, w.skew = data, skew
+    w.far = 1 << NEAR if near else w.far
     w.trace, w.now = [], base * 256
     end = cycles * 256
     w.at(end, lambda: None)
@@ -236,7 +255,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
     if w.taken != [(t, v) for c, t, v in out if c < cycles]:
         return f"seed {seed}: the words for the host differ", {}
     # edges at the pins
-    near = slipped = 0
+    flagged_edges = slipped = 0
     for p in range(8):
         want = [e for e in w.wave[p][1:] if e[0] < end - 2048]
         have = [(int(x[1]), int(x[3])) for x in lines if x[0] == "Y" and int(x[2]) == p and int(x[1]) < end - 2048]
@@ -246,7 +265,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
                 continue
             if a[1] != b[1] or not any(0 <= a[0] // 256 - c <= 8 for c in flagged):
                 return f"seed {seed}: pin {p}: model {a}, chip {b}", {}
-            near += 1
+            flagged_edges += 1
         if abs(len(want) - len(have)) > 1:                   # one may fall on either side of the end
             return f"seed {seed}: pin {p}: model has {len(want)} edges, chip {len(have)}", {}
         slips = [int(x[1]) for x in lines if x[0] == "S" and int(x[2]) == p]
@@ -266,7 +285,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
         seen[n] = seen.get(n, 0) + 1
     seen["words to the host"], seen["threads halted"] = len(w.taken), sum(not t.running for t in w.threads)
     seen["pin edges"] = sum(len(x) - 1 for x in w.wave)
-    seen["flagged edges"], seen["late edges"] = near, slipped
+    seen["flagged edges"], seen["late edges"] = flagged_edges, slipped
     seen["late programs"] = int(int(flags[1], 16) != 0)
     return None, seen
 
@@ -291,7 +310,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = f"{tmp}/sim"
         src = [str(x) for x in sorted(pathlib.Path(a.src).glob("*.v"))]
-        for out, flags in ((exe, ["-DVN_FAST", "-DVN_SETTLE"]), (exe + "_detailed", ["-DVN_SETTLE"])):
+        for out, flags in ((f"{exe}{d}{n}", ["-DVN_SETTLE", *f, *g]) for d, f in (("", ["-DVN_FAST"]), ("_detailed", []))
+                           for n, g in (("", []), ("_near", [f"-DFAR={NEAR}"]))):
             subprocess.run(["iverilog", "-g2012", *flags, "-o", out, str(ROOT / "test/lockstep/tb.v"), *src], check=True)
         total, bad = {}, []
         with ThreadPoolExecutor(a.jobs) as pool:

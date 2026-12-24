@@ -4,7 +4,7 @@
 run() plays one entry on the model or on the chip and returns the bench; decode() asks sigrok.
 """
 from protocols.bench import program
-from protocols.devices import (AvrTarget, CanRival, CecFollower, Follower, GameConsole, I2cTarget, IecDrive, LpcPort,
+from protocols.devices import (can_wire, AvrTarget, CanRival, CecFollower, Follower, GameConsole, I2cTarget, IecDrive, LpcPort,
                                MicrowireMemory, OneWireSlave, Phy, SdCard, ShiftRegister, SwdTarget, SwimTarget,
                                Generator, PdiTarget, Sda2506, SoundChip, ethernet_frames, seconds, sigrok)
 
@@ -302,6 +302,24 @@ async def ethernet(bench):
     for t, v in w.wave[0][first:-2]:
         assert w.level(1, t + 8) == 1 - v and w.level(1, t - 8) == v
     assert not await w.flags()
+    return w
+
+
+async def can_stuffed_ends(bench, idents=(0x123, 0x03B, 0x048, 0x2A5)):
+    """Whatever a frame ends with, the receiver acknowledges in the second bit after it, and in no other."""
+    w = await bench.open(program("can", ACK=1), modes={0: "od", 1: "od"})
+    Follower(w, 1, 0)
+    for n, ident in enumerate(idents):
+        wire = can_wire(ident, [0x55])
+        first = [len(x) for x in w.wave[:2]]
+        w.send([ident | 1 << 16, 0x55000000, 0])
+        await w.play(200e-6 + 6 * w.latency, until=lambda: len(w.words[0]) > n and len(w.words[1]) > 3 * n + 2)
+        assert w.words[0][n:] == [0], f"{ident:03x}, which ends in {wire[-6:]}: not acknowledged"
+        assert w.words[1][3 * n:] == [ident | 1 << 16, 0x55, 0]
+        start, low, high = (w.wave[p][i][0] / w.units(2e-6) for p, i in ((0, first[0]), (1, first[1]), (1, first[1] + 1)))
+        assert abs(low - start - len(wire) - 1) < 0.2 and abs(high - low - 1) < 0.01
+        await w.play(20e-6)
+    assert not await w.flags(0) and not await w.flags(1)
     return w
 
 
