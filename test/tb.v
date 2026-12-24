@@ -15,6 +15,15 @@ module tb ();
     #1;
   end
 
+  // +record=NS writes the nets of a netlist to record.fst, from that time on and for 1 us (scripts/switching.py draws them).
+  integer from;
+  initial
+    if ($value$plusargs("record=%d", from)) begin
+      #(from) $dumpfile("record.fst");
+      $dumpvars(1, user_project);
+      #1000 $dumpoff;
+    end
+
 `ifdef ROUTED
   initial $sdf_annotate("delays.sdf", user_project);
 `endif

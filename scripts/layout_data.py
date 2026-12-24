@@ -89,14 +89,26 @@ def guess(cells, nets):
     return of
 
 
-def main():
-    def_, *lefs, taps, out = sys.argv[1:]
-    out = pathlib.Path(out)
+def arrange(def_, lefs):
+    """Reads a layout and gives its cells the order in which the page's data list them."""
     size = {k: v for f in lefs for k, v in read_lef(f).items()}
     cells, nets, pins = read_def(def_)
     logic = {c: v for c, v in cells.items() if not re.search(r"fill|decap|antenna", v[0]) and v[0] in size}
     of = guess(logic, nets)
     names = sorted(logic, key=lambda c: (of[c] or 0, logic[c][2], logic[c][1]))
+    # which net each output drives, and which cells take it
+    drives, takes = {}, collections.defaultdict(list)
+    for n, (ends, _) in nets.items():
+        for c, p in ends:
+            if c in logic and p in ("X", "Y", "Q", "GCLK", "Z"): drives[c] = n
+            else: takes[n].append((c, p))
+    return cells, nets, pins, logic, size, of, names, drives, takes
+
+
+def main():
+    def_, *lefs, taps, out = sys.argv[1:]
+    out = pathlib.Path(out)
+    cells, nets, pins, logic, size, of, names, drives, takes = arrange(def_, lefs)
     number = {c: i for i, c in enumerate(names)}
     x, y, w = array.array("H"), array.array("H"), array.array("B")
     for c in names:
@@ -104,12 +116,7 @@ def main():
         x.append(a // GRID); y.append(b // GRID); w.append(min(255, round(size[kind][0] / 0.48)))
     starts = [next((i for i, c in enumerate(names) if (of[c] or 0) >= b), len(names)) for b in range(len(BLOCKS))] + [len(names)]
 
-    # the way of an edge: which net each output drives, and which cell is next
-    drives, takes = {}, collections.defaultdict(list)
-    for n, (ends, _) in nets.items():
-        for c, p in ends:
-            if c in logic and p in ("X", "Y", "Q", "GCLK", "Z"): drives[c] = n
-            else: takes[n].append((c, p))
+    # the way of an edge
     wires, index = array.array("H"), []
 
     def add(net):

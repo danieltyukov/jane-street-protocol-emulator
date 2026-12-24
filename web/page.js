@@ -55,20 +55,44 @@ const gl = $("die").getContext("webgl2", { antialias: true, alpha: true, premult
 let paint = null, grown = still.matches ? 2 : 0, ring = -1, heart = [28736, 23000];     // how far the cells have come, and the wave that leaves a pin
 const eye = { x: 28736, y: 11844, w: 60000 };            // middle and width of what is seen, in units of the layout file
 
+/** What else switches on the chip meanwhile: every cell of the finished layout, recorded in the simulation with its delays while four
+    protocols run at once (scripts/switching.py). Each round of the time axis shows the next two clocks of it. */
+const work = {
+  info: null, raw: {}, when: null, clock: 1, shown: "",
+  half(h, slot) {                                         // the cells that switch in half clock h, with 1 to 255 for the time in it
+    const [start, n] = this.info.halves[state.corner][h], raw = this.raw[state.corner]; let at = start, cell = 0; const cells = new Uint16Array(n);
+    for (let i = 0; i < n; i++) { let step; do { step = raw[at++]; cell += step; } while (step === 255); cells[i] = cell; }
+    for (let i = 0; i < n; i++) this.when[2 * cells[i] + slot] = 1 + raw[at + i] * 254 / 255;
+  },
+  follow() {                                              // returns how far the current half clock has come
+    if (!this.info || !this.raw[state.corner]) return -1;
+    const t = 2 * (this.clock + show.t), h = Math.floor(t), shown = `${state.corner} ${h}`;
+    if (shown !== this.shown) { this.shown = shown; this.when.fill(0); this.half(h, 0); this.half(h - 1, 1); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.when); name(); }
+    return t - h;
+  },
+  async load(corner) {
+    if (corner in this.raw) return;
+    this.raw[corner] = null;
+    this.raw[corner] = new Uint8Array(await (await fetch(new URL(`data/switching_${corner}.bin`, base))).arrayBuffer());
+  },
+  next() { if (this.info) this.clock = this.clock + 5 < this.info.clocks ? this.clock + 2 : 1; },
+};
+
 function prepare() {
   const shader = (type, text) => { const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   const p = gl.createProgram();
   gl.attachShader(p, shader(gl.VERTEX_SHADER, `#version 300 es
-    in vec2 corner; in vec2 at; in float wide; in float block; uniform vec2 eye, size, heart; uniform float lit, gap, tall, grown, ring; out float on, kind, near;
+    in vec2 corner; in vec2 at, when; in float wide; in float block; uniform vec2 eye, size, heart; uniform float lit, gap, tall, grown, ring, now, swell; out float on, kind, near, hot;
     float chance(vec2 v) { return fract(sin(dot(v, vec2(12.9898, 78.233))) * 43758.5453); }
-    void main() { vec2 box = vec2(wide * 16.0, tall);
+    float flash(float t, float late) { float age = now + late - (t - 1.0) / 254.0; return t < .5 || age < 0.0 ? 0.0 : exp(-age / .24); }
+    void main() { vec2 box = vec2(wide * 16.0, tall); hot = now < 0.0 ? 0.0 : max(flash(when.x, 0.0), flash(when.y, 1.0));
       float far = distance(at, heart) / 34000.0, here = clamp((grown - far * .72 - chance(at) * .16) / .12, 0.0, 1.0); here = 1.0 - pow(1.0 - here, 3.0);
-      vec2 p = at + box * .5 + (mix(vec2(gap), box - gap, corner) - box * .5) * here;
+      vec2 p = at + box * .5 + (mix(vec2(gap), box - gap, corner) - box * .5) * here + (corner - .5) * hot * swell;
       gl_Position = vec4((p - eye) / size * 2.0, 0, 1); on = abs(block - lit) < .5 ? 1.0 : 0.0; kind = block;
       float off = (distance(at, heart) - ring) / 700.0; near = ring < 0.0 ? 0.0 : exp(-off * off) * exp(-ring / 9000.0); }`));
   gl.attachShader(p, shader(gl.FRAGMENT_SHADER, `#version 300 es
-    precision mediump float; in float on, kind, near; uniform vec3 cell, high, edge; uniform float fade; out vec4 c;
-    void main() { float a = mix(.34 + .07 * mod(kind * 3.0, 5.0), .95, on); a *= fade; a = mix(a, .8, near * .6); c = vec4(mix(mix(cell, high, on), edge, near * .75) * a, a); }`));
+    precision mediump float; in float on, kind, near, hot; uniform vec3 cell, high, edge, flash; uniform float fade; out vec4 c;
+    void main() { float a = mix(.34 + .07 * mod(kind * 3.0, 5.0), .95, on); a *= fade; a = mix(mix(a, .8, near * .6), .9, hot * .8); c = vec4(mix(mix(mix(cell, high, on), edge, near * .75), flash, hot * .8) * a, a); }`));
   gl.linkProgram(p); gl.useProgram(p);
   const at = name => gl.getAttribLocation(p, name), data = (values, name, size, type, each) => {
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
@@ -77,14 +101,16 @@ function prepare() {
   for (let i = 0; i < chip.cells; i++) { places[2 * i] = chip.x[i]; places[2 * i + 1] = chip.y[i]; }
   data(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), "corner", 2, gl.FLOAT, 0);
   data(places, "at", 2, gl.FLOAT, 1); data(chip.w, "wide", 1, gl.UNSIGNED_BYTE, 1); data(chip.block, "block", 1, gl.UNSIGNED_BYTE, 1);
+  data(work.when, "when", 2, gl.UNSIGNED_BYTE, 1);        // stays bound: work.follow() writes into it
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  const u = name => gl.getUniformLocation(p, name), at_ = { eye: u("eye"), size: u("size"), lit: u("lit"), gap: u("gap"), tall: u("tall"), cell: u("cell"), high: u("high"), fade: u("fade"), heart: u("heart"), grown: u("grown"), ring: u("ring"), edge: u("edge") };
+  const u = name => gl.getUniformLocation(p, name), at_ = { eye: u("eye"), size: u("size"), lit: u("lit"), gap: u("gap"), tall: u("tall"), cell: u("cell"), high: u("high"), fade: u("fade"), heart: u("heart"), grown: u("grown"), ring: u("ring"), edge: u("edge"), now: u("now"), flash: u("flash"), swell: u("swell") };
   return (w, h) => {
     gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.uniform2f(at_.eye, eye.x, eye.y); gl.uniform2f(at_.size, eye.w, eye.w * h / w);
     gl.uniform1f(at_.lit, pointed ?? -1); gl.uniform1f(at_.gap, Math.min(4, eye.w / w * .35)); gl.uniform1f(at_.tall, 126);
     gl.uniform3fv(at_.cell, rgb("--cell")); gl.uniform3fv(at_.high, rgb("--soft")); gl.uniform1f(at_.fade, .55 + .45 * Math.min(1, eye.w / 40000));
     gl.uniform2f(at_.heart, heart[0], heart[1]); gl.uniform1f(at_.grown, grown); gl.uniform1f(at_.ring, ring); gl.uniform3fv(at_.edge, rgb("--chip"));
+    gl.uniform1f(at_.now, show.on ? work.follow() : -1); gl.uniform3fv(at_.flash, rgb("--ink")); gl.uniform1f(at_.swell, 2 * eye.w / w);      // two pixels, or a cell of the whole chip would hardly be seen
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, chip.cells);
   };
 }
@@ -194,7 +220,7 @@ function tick(now) {
   }
   if (show.grow !== null) { grown = (now - show.grow) / 1300; if (grown > 1.6) { grown = 2; show.grow = null; } }
   if (show.on) {
-    show.t += dt * .29; if (show.t > RIGHT + .12) show.t = LEFT;
+    show.t += dt * .29; if (show.t > RIGHT + .12) { show.t = LEFT; work.next(); }
     const landed = runs.filter(r => show.t >= r.land && show.t < r.land + 1).at(-1);
     ring = -1;
     if (landed) { const [x, y] = chip.pins[`uio_out[${landed.pin}]`]; heart = [x, y]; ring = (show.t - landed.land) * 30000; }
@@ -301,7 +327,7 @@ function choice(id, act) {
   $(id).addEventListener("change", e => act(e.target.value));
 }
 choice("pins", v => { state.whole = v === "all"; if (!state.whole) state.pin = +v; set(state.frac); fly(true); });
-choice("corners", v => { state.corner = v; set(state.frac); });
+choice("corners", v => { state.corner = v; if (work.info) work.load(v); set(state.frac); });
 
 // -- naming the blocks
 const SAYS = {
@@ -321,7 +347,9 @@ $("way").addEventListener("pointermove", e => {
 $("way").addEventListener("pointerleave", () => { pointed = null; name(); drawDie(); });
 function name() {
   const b = pointed === null ? null : chip.blocks[pointed];
-  $("block").textContent = b ? `${b[0].toUpperCase() + b.slice(1)}. ${SAYS[b]}` : "Point at the layout to see what each part does.";
+  const place = "The pins are at the top left, so the parts that place edges sit beside them, and the threads are in the middle. Point at the layout to see what each part does.", count = work.raw[state.corner] && show.on ? work.info.cells[state.corner][Math.max(0, Math.floor(work.clock + show.t))] : 0;
+  $("block").textContent = b ? `${b[0].toUpperCase() + b.slice(1)}. ${SAYS[b]}` : count
+    ? `Meanwhile the chip runs four protocols: ${count.toLocaleString("en")} of its ${chip.cells.toLocaleString("en")} cells switch in this clock, each when it flashes. ${place}` : place;
 }
 
 // ---------------------------------------------------------------- the codec's map
@@ -428,10 +456,12 @@ addEventListener("theme", redraw);
 document.fonts.ready.then(redraw);
 set(state.frac); loadMap();
 Promise.all([fetch(new URL("data/chip.json", base)).then(r => r.json()), fetch(new URL("data/chip.bin", base)).then(r => r.arrayBuffer())]).then(([info, raw]) => {
-  chip = unpack(info, raw);
+  chip = unpack(info, raw); work.when = new Uint8Array(2 * chip.cells);
   if (gl) try { paint = prepare(); } catch (e) { console.warn("drawing without WebGL:", e.message); }
   const whole = state.whole; state.whole = true; Object.assign(eye, aim()); state.whole = whole; set(state.frac, true); name();
   if (still.matches) { grown = 2; fly(); return send(); }
   show.grow = performance.now(); wake(); setTimeout(() => { fly(true); setTimeout(send, 1100); }, 1300);
+  return fetch(new URL("data/switching.json", base)).then(r => r.json()).then(info => { work.info = info; return work.load(state.corner); })
+    .catch(e => console.warn("without the switching:", e.message));
 }).catch(e => { $("how").textContent = `The layout did not load: ${e.message}`; });
 }

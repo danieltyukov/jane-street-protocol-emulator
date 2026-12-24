@@ -13,10 +13,15 @@ because each of them cost at least one failed layout.
 | Hold, 1.32 V and -40 C | met, with 0.11 ns to spare |
 | Signals slower than the library recommends | 2, at the slow corner |
 | Layout against netlist | equal |
-| Tiny Tapeout's precheck | all 10 checks pass, [also on GitHub](https://github.com/danieltyukov/jane-street-protocol-emulator/actions/runs/51634894508) |
+| Tiny Tapeout's precheck | all 10 checks pass |
 | Power, estimated | 19 mW |
 
-The [project's page](https://danieltyukov.github.io/jane-street-protocol-emulator/) shows it, down to the transistors of one delay line.
+[GitHub built it](https://github.com/danieltyukov/jane-street-protocol-emulator/actions/runs/51597085213) in four and a half hours. A second
+run on another computer gave the same netlist and, but for the date stamps, the same layout. The tests with real delays ran on that one.
+
+The [project's page](https://danieltyukov.github.io/jane-street-protocol-emulator/) shows it, down to the transistors of one delay line, and which
+of its cells switch when while four protocols run. That is recorded from the [simulation with its delays](verification.md#with-the-delays-of-the-finished-layout)
+and drawn by [`scripts/switching.py`](../scripts/switching.py).
 
 ## The one scarce thing is horizontal wire
 
