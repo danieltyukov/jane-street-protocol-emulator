@@ -2,7 +2,7 @@
 
 The same RTL runs on a PYNQ-Z2 (Zynq-7020), built with open tools. The delay lines are made of one lookup table per
 step, 0.45 ns, instead of the chip's delay cells, and calibrate the same way. The clock is 40 MHz: the FPGA's logic
-is slower than the chip's. A program is moved to it by changing its `.clock` line. That is enough for 142 of the 176
+is slower than the chip's. A program is moved to it by changing its `.clock` line. That is enough for 249 of the 351
 protocol tests on the reference model. The others are written for 60 MHz, such as Ethernet and SPI at 15 MHz.
 
 | File | What it is |
@@ -13,6 +13,7 @@ protocol tests on the reference model. The others are written for 60 MHz, such a
 | `margins.py` | Finds the codec's setup and hold limits at five clock rates, in 15 seconds |
 | `limits.py` | Fills in the codec's SPI timing table: data, select line and answer, in three seconds |
 | `shmoo.py` | The full map, 6,656 points in four minutes |
+| `audio.py` | Plays a tone through the codec, records it, and turns the volume down over SPI meanwhile |
 | `figure.py` | Draws the map |
 | `results/` | What was measured |
 
@@ -56,6 +57,24 @@ program puts it 50 ns from the clock edge, and the skew register does the rest. 
 an edge where it was asked to raises a flag, and the script stops. The data sheet is Rev. F, Table 7, and
 [all 20 runs](results/codec_spi_limits.csv) are in this folder.
 
+**Two buses at once.** `audio.py` runs `programs/spi_controller.s` and `programs/i2s_analyzer.s` side by side, three threads in
+all. The first sets the codec's registers, the second plays a tone of its own making over I2S and records what comes back. No
+cable was plugged in: the recording is the trace of the headphone output that crosses over to the line input inside the board,
+100 dB below full scale. To show that it is the tone, the codec is told over SPI to play softer, by an amount the recording then
+has to show. Lowest and highest values of ten runs, none of which raised a flag:
+
+| Told over SPI | Recorded over I2S |
+|---|---|
+| no tone | -159 to -144 dB of full scale |
+| tone | -103.8 to -103.7 dB |
+| 3 dB softer | 3.1 to 3.4 dB softer |
+| 6 dB softer | 5.9 to 6.3 dB softer |
+| 12 dB softer | 12.3 to 12.7 dB softer |
+| 18 dB softer | 18.4 to 19.1 dB softer |
+
+This says that both programs work with a device made by others. It says little about the codec's sound, which takes a cable.
+[All ten runs](results/codec_audio.csv) are in this folder.
+
 **A mistimed write can go anywhere.** Its address is as likely to be misread as its data. In a second run of the map the
 codec stopped answering over SPI at 5.8 MHz, and that run is not used here. It was back in its I2C mode with stray values in
 many registers, and ignored its select line until register 0x403D was cleared over I2C. Expect the same from other devices,
@@ -73,7 +92,8 @@ because the wires between lookup tables differ in length from step to step. On t
 
 ```sh
 fpga/build.sh 22.500                                     # 900 / 22.5 = 40 MHz
-python fpga/margins.py 40 build/fpga-22.500/vernier.bit
+python fpga/audio.py build/fpga-22.500/vernier.bit       # before the others, or after switching the board off and on
+python fpga/margins.py 40
 python fpga/shmoo.py 40 fpga/results/codec_spi_shmoo.csv
 python fpga/limits.py
 ```

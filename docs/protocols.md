@@ -1,7 +1,7 @@
 # Protocols
 
 Every protocol is a program in [`programs/`](../programs). The hardware knows line codes, bit stuffing and
-checksums, and no protocol: 51 of the 66 programs use none of the three. The first lines of each file say which pins it uses and what the host words mean.
+checksums, and no protocol: 79 of the 115 programs use none of the three. The first lines of each file say which pins it uses and what the host words mean.
 
 "Judged by" is who decides in the tests whether the signal is right. sigrok's decoders are written by other people for
 use with logic analysers; the device models follow the data sheet of the part they stand for. The receiver of this
@@ -86,7 +86,76 @@ Five more were [drawn by lot](drawn.md), to see what happens with protocols that
 | SDQ, between a phone and its Lightning cable | `sdq` | phone | cable model that checks every pulse |
 | Luos, 1 Mbaud | `luos` | node, sending and receiving | models of other nodes |
 
-## Three that need several threads
+The lot was drawn from 28 analyzers that Saleae lists for its logic analyzers and that had no program here. The other 23 followed. What each
+leaves out and what it was written from is on [the same page](drawn.md#the-other-23).
+
+| Protocol | Program | Role | Judged by |
+|---|---|---|---|
+| Anybus CompactCom 40 in SPI mode, 10 MHz | `anybus` | host | model of the module: frame layout, both CRC-32, process data, Get_Attribute answered, repeats after damage in either direction |
+| ARINC 429, 100 and 12.5 kbit/s | `arinc429` | transmitter | receiver model that measures every pulse, the bit rate and the gap, and checks the parity |
+| CryptoAuthentication single wire, 230.4 kbaud | `swi_atmel` | host controller | ATSHA204A model that checks wake, every token, the CRC-16 and the waiting times, and answers |
+| BiSS-C (unidirectional), 2 MHz, any length of cable | `biss_c` | master | encoder model with a line of 2 and of 100 m that counts the clock pulses, spoils a checksum and falls silent |
+| CAN FD (ISO 11898-1), 500 kbit/s and 2 Mbit/s, with arbitration and acknowledge | `can_fd` | sender | a node that decodes every bit at both rates, checks stuffed bits, fixed bits, stuff count and checksum, acknowledges, wins the arbitration; two captured frames of a PEAK adapter bit by bit |
+| Digital Command Control (NMRA S-9.1, S-9.2) | `dcc` | command station | decoder model on the rails that measures every half bit, checks preamble, error byte and the 5 ms between two packets for one decoder |
+| DisplayPort AUX channel, 1 Mbit/s Manchester II | `dp_aux` | source | sink model with registers: native reads and writes, replies from 0.83 to 1.22 Mbit/s with jitter and drift, defer, a broken reply, no reply |
+| HD44780 character display, 4-bit mode, with the busy flag | `hd44780` | controller | display model that follows the set-up of its data sheet, refuses anything while it is busy and checks the bus times for the lower supply voltages |
+| HDLC/SDLC, 500 kbit/s, NRZI | `hdlc` | station, sending and receiving at the same time | model of another station with a clock 0.5 % off either way, the frames printed in X.25, frames that share a flag, a wrong checksum, an abort, bits left over |
+| MIPI I3C Basic, SDR, 12 MHz push-pull and 2.4 MHz open drain | `i3c` | controller | bus model with two LSM6DSO: ENTDAA with arbitration, GETDCR, private write and read, no acknowledge, RSTDAA |
+| Smart cards, ISO 7816-3, protocol T=0 | `iso7816` | reader, with the clock | card model that counts its clocks, measures every bit, asks for a character again and sends one with wrong parity |
+| MBus of the University of Michigan, 400 kHz | `mbus` | mediator that sends | a ring of three members after the specification: arbitration, addresses, interjection, control bits, acknowledge, a receiver without room, a priority message, an open ring |
+| MIPI DSI in low-power mode, 10 Mbit/s | `mipi_dsi_lp` | host | model of the display's lane 0: line states, escape mode, ECC, checksum, short and long packets |
+| MIPI RFFE, 12 MHz | `rffe` | master | model of an antenna tuning controller (TCC-206): register 0 write, register write, extended write, register read, no response |
+| Spy-Bi-Wire | `spy_bi_wire` | programmer | MSP430 model with the JTAG state machine that checks entry, slots and the 7 us limit |
+| Serial flash over four wires, 15 MHz clock | `qspi` | controller, reading | flash model with the output times of a W25Q128JV, wrong data outside them, and the bus rules around /CS |
+| TX-2B and RX-2B toy car remote control | `rc_tx2` | both ends | the pulse code of the data sheet, and transmitters 20 % slow and fast |
+| Dynamixel protocol 2.0, 57,600 and 1 M baud | `dynamixel` | controller | servo model that checks header, length, stuffing, CRC and the line driver, with the packets of the manual |
+| SDI-12, 1200 baud | `sdi12` | data recorder | sensor model that sleeps until a break and checks every time of the standard |
+| SDIO card, native mode with one data line | `sdio` | host | card model from the inquiry to CMD53 in both directions, with both checksums and a register that reads differently from what was written |
+| SENT (SAE J2716), ticks of 3 us, with and without a pause pulse | `sent` | sensor | engine controller model that calibrates itself on every frame, with published checksums |
+| USB full speed, 12 Mbit/s | `usb_fs` | device: a mouse | model of a computer's port, as for the mouse at low speed, with damaged packets and packets for others |
+| VAN (ISO 11519-3), 125 kbit/s, with arbitration and acknowledge | `van` | sender | a node that decodes every slot, acknowledges, wins the arbitration with a frame of its own; a captured frame slot by slot |
+
+The official [PIO examples of the RP2040](https://github.com/raspberrypi/pico-examples/tree/master/pio) are what programmable I/O is usually shown with. Every protocol
+among them has a program here too, except HUB75, which needs 14 wires. These seven were missing:
+
+| Protocol | Program | Role | Judged by |
+|---|---|---|---|
+| APA102 light strips, 15 MHz | `apa102` | controller | model of a chain of 70 LEDs, each with its half clock of delay |
+| Pulse width modulation on four pins, 0.9 us to 0.1 s | `pwm` | generator | every period and pulse measured to 1/256 clock (model) or a step of the delay line (chip), duty cycles that fall between two clocks, changes without a wrong period |
+| Manchester code, 10 Mbit/s | `manchester` | both ends | Manchester receiver that checks every edge; receiving with senders 2 % off |
+| Differential Manchester code (biphase mark), 10 Mbit/s | `diff_manchester` | both ends | receiver that looks only at the times of the changes; receiving with senders 2 % off, from either level |
+| Serial data with a clock and a valid pin, up to 3 MHz | `clocked_input` | receiver | master with its own clock, 1 % off either way, with jitter, with and without pauses |
+| Logic analyzer: times of the edges on three pins after a trigger | `logic_analyzer` | instrument | every reported time held against the edges that were made, to 1 ns |
+| Incremental encoder, up to 1.2 M steps/s | `quadrature_decoder` | reader, count and speed | encoder model that turns, stops, trembles and changes its speed; the time per step to 1 ns |
+
+And nineteen that are common in their field:
+
+| Protocol | Program | Role | Judged by |
+|---|---|---|---|
+| Audio analyzer over I2S: plays a waveform and adds up what comes back, 24 bit | `i2s_analyzer` | controller, playing and recording | codec model that checks every set-up and hold time, changes the level and answers three samples late, **the codec on the FPGA board** |
+| MIL-STD-1553B, 1 Mbit/s | `mil1553` | bus controller | remote terminals that check every half bit, sync, parity, number of words and the pause, and answer right, too late, too early, broken or not at all; one message with all its words from Wikipedia |
+| KNX TP1, 9600 bit/s | `knx` | sender of a telegram | a bus with other devices that start at the same moment, acknowledge, refuse, are busy or silent; pulses, characters, checksum and pauses are measured; one recorded telegram |
+| M-Bus for meters (EN 13757-2, -3), 2400 baud, 8E1 | `mbus_meter` | master | meters that check the request, answer with clocks 1 % off and with the longest delay allowed; the two example answers of the M-Bus user group |
+| IRIG-B (B004), 100 pulses per second | `irig_b` | time code generator | every pulse is measured against the edge of a clock; whole frames compared with the frame drawn in the standard and with a calendar |
+| SSI, 25-bit Gray code, 400 kHz | `ssi` | master | encoder model with a monoflop of 29 us whose shaft turns while it is read |
+| HX711 converter for scales | `hx711` | host | converter model that checks every pulse and counts them until the next value is ready |
+| SHT1x, 417 kHz | `sht1x` | controller | sensor model that checks the start sequence, set-up and hold times and the acknowledge, and answers with CRC-8 |
+| TM1637 LED display and key driver, 100 kHz | `tm1637` | controller | chip model with display memory and a key, which acknowledges and checks set-up, hold and clock width |
+| DSHOT, 150 to 600 kbit/s, and bidirectional with telemetry | `dshot` | flight controller | motor controller model that measures every pulse and answers in its group code, up to 2 % slow or fast |
+| S.BUS, 100,000 baud, 8E2, inverted | `sbus` | radio receiver and flight controller at once | frame reader that checks every edge to 1 % of a bit; a sender 1.5 % slow or fast with faulty frames among the good ones |
+| UPDI, 225 kbaud | `updi` | programmer | ATtiny417 model that checks breaks, parity, stop bits, guard time and rate, and answers |
+| SWIO, debug port of the CH32V003 | `ch32_swio` | programmer | target model that measures every pulse and answers by stretching the low part |
+| C2, 2 MHz | `c2` | programmer | C8051F30x model that checks strobes, set-up times and who drives, and answers with wait |
+| PIC ICSP, low-voltage entry, 1 MHz | `pic_icsp` | programmer | PIC12F1822 model that checks the key, the command times and the turn of the line |
+| PS/2, 10 to 16.7 kHz | `ps2_host` | computer | keyboard model that makes the clock at both ends of the allowed range, answers commands, waits while it is inhibited, sends again what was cut off, and makes faults |
+| Apple Desktop Bus | `adb` | computer | keyboard and mouse models that check every pulse, 28 % slow and fast, one asking for service while the other is addressed |
+| PlayStation controller | `psx_pad` | console | models of a digital and an analog pad that acknowledge at different speeds, and of an empty socket |
+| Linear time code, 25 pictures/s | `ltc` | generator that counts by itself | reader that checks every change against the EBU tolerance (0.5 % of a bit), the rising edge at the start, the even number of zeros and all fields |
+
+The device models of these 49 were written for this project from the published descriptions, and use the examples and captures printed there wherever
+there are any. When they were written, each was tried on wrong versions of its program and refused them. No second decoder reads these signals.
+
+## Four that need several threads
 
 **A USB device** has 6.5 bit times, 65 instructions, to answer a packet. In `usb_mouse` one thread does nothing else:
 it checks the address and the checksum and sends what the endpoint's block in data memory says. A second thread looks up
@@ -102,6 +171,11 @@ input: the bits pass the checksum unit and go nowhere. The byte at which the che
 should be. `ac97` does not follow every edge. It looks at the clock for a moment in each frame, takes the time of one edge to a
 fraction of a clock, and places the 56 bits it needs of the next frame from there. A second thread listens and a third takes requests
 from the host.
+
+**USB at full speed** has five clocks per bit. In `usb_fs` thread 0 does nothing but answer, and starts 6 bit times after the end of
+a packet, inside the 6.5 that the standard gives a device. Threads 1 and 2 prepare what it will say, checksum included, by sending it once to a pin that is left open,
+and thread 3 looks up what the computer asks for. A set-up packet has 90 bits and a receive at most 32, so it is taken in parts, sampled half a clock
+after each bit begins. That leaves about 4 ns for an edge that is off, and a computer's clock may be 0.05 % off, as the standard allows.
 
 ## Writing one
 

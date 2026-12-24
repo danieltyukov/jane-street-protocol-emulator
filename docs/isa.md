@@ -5,7 +5,8 @@ The assembler, the reference model and the RTL are written from this page.
 ## What a program sees
 
 - Four threads. Each runs one instruction every four clocks (15 million a second at 60 MHz).
-- Program memory: 512 words of 32 bits, shared. Data memory: 256 words of 32 bits, shared.
+- Program memory: 512 words of 32 bits, shared. Data memory: 256 words of 32 bits, shared. After power-up it holds anything: a program
+  may read what its `.data` lines, a thread or the host has written. (The reference model starts it with 0 and does not notice.)
 - Eight registers of 32 bits per thread, `r0` to `r7`. All are ordinary registers.
 - `T`, the thread's time cursor.
 - Eight protocol pins, `p0` to `p7`.
@@ -122,7 +123,7 @@ Unused operation codes stop the thread and set its fault flag.
 
 | Index | Name | Meaning |
 |---|---|---|
-| 0 | `period` | bit period in 1/256 clock |
+| 0 | `period` | bit period in 1/256 clock. With 0, `send ra, 1` is a `pin` whose number is a setting, and T stays |
 | 1 | `data` | pin that `send` drives (bits 2:0), complement pin (6:4) and its enable (7) |
 | 2 | `clock` | clock pin (2:0), enable (3), idle level (4), phase (5) |
 | 3 | `timed` | bits 2:0: pin on the thread's edge timer. Bit 3: the timer collects edges. Bits 6:4: pin that `recv` samples. When both are the same pin the sample is taken at its exact time, otherwise at the first clock that is not before it |

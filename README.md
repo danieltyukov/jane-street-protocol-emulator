@@ -7,12 +7,24 @@ time every edge **between** two clock cycles. By team **Off the Clock** (Daniel 
 [protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), in IHP's
 130 nm CMOS5L process through Tiny Tapeout, 8x4 tiles.
 
+**[Read the write-up](docs/writeup.md)**, ten minutes on the idea, the measurement, the verification and the limits.
 **[Open the page](https://danieltyukov.github.io/jane-street-protocol-emulator/)** to place an edge, follow it down to the transistors that
 delay it, and run the programs in your browser.
 
 <a href="https://danieltyukov.github.io/jane-street-protocol-emulator/"><img src="docs/img/dive.webp" width="100%" alt="A flight from the whole die into one delay line. The wires an edge runs through light up blue, then the metal layers come off one by one until only the transistors are left."></a>
 
 Drawn from the layout file the chip is made from.
+
+## What sets it apart
+
+| | Where to check |
+|---|---|
+| **Every edge on all eight pins can land between two clocks**, in steps of about 0.23 ns, a seventieth of a clock. Input edges are timed as finely. | [how](docs/architecture.md), [the finished layout with its delays](docs/verification.md#with-the-delays-of-the-finished-layout) |
+| **It finds the limits of a real chip.** In three seconds it filled in the SPI timing table of an audio codec. Four of the five values repeat to 0.2 ns. | [next to the data sheet](fpga/README.md#what-was-measured) |
+| **New protocols need no new hardware.** 115 programs, and the last 82 did not touch the RTL. 28 of them come from a list made by others, five of those drawn by lot. | [the lot](docs/drawn.md), [all programs](docs/protocols.md) |
+| **Three buses have met a real chip**: I2C, SPI, and I2S playing and recording. SPI and I2S ran at the same time, on all eight pins. | [on the FPGA](fpga/README.md) |
+| **The tests were tested.** A script planted 2,190 faults. 1,848 make a test fail, 42 do not compile, and each of the other 300 has its reason. | [the list](test/faults/README.md) |
+| **Nothing has to be installed to try it.** The page runs all programs in the browser and opens the real layout down to the transistors. | [the page](https://danieltyukov.github.io/jane-street-protocol-emulator/) |
 
 ## Why time is a number here
 
@@ -48,6 +60,10 @@ program is the ordinary SPI controller:
 
 The clock period of the design in this test was 25 ns, more than the whole width of the figure.
 
+On the chip a step is about 0.23 ns, by the timing models and the extracted wires. Tiny Tapeout's path to the pads may add a few ns of jitter,
+by their estimate, so a single edge at the pad will be less exact than that. A constant delay cancels between two pins, and jitter
+averages out when a measurement is repeated. How much is left will be known when the chip is back.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/blocks_dark.svg">
   <img src="docs/img/blocks_light.svg" alt="Block diagram. Programs in instruction memory run on four threads. Their timed actions go through the pin stage to eight edge placers and the pins. Four edge timers send the times of input edges back to the threads.">
@@ -57,29 +73,31 @@ The clock period of the design in this test was 25 ns, more than the whole width
 
 The hardware knows line codes, bit stuffing and checksums, and no protocol. Everything else is a program:
 
-- **66 programs**, in the families below. 51 of them use none of the line codes, stuffing or checksums.
-- **The last 33 were written without touching the RTL**: [the USB mouse](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e200843),
+- **115 programs**, in the families below. 79 of them use none of the line codes, stuffing or checksums.
+- **The last 82 were written without touching the RTL**: [the USB mouse](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e200843),
   [the Ethernet receiver](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/a0e6e33), [ten more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/ba57a37) and
-  [sixteen more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e098a5d) and the five of the next point. The RTL changed after that for speed and to fix defects, never to make a
-  protocol possible.
+  [sixteen more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e098a5d), the five of the next point and [49 more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/37c5ad05ef83f66eec9b89bdbd0f0dd75bca180b). The RTL changed on the way for speed and to fix defects, never
+  to make a protocol possible, and not at all for the last 54.
 - **Five were drawn by lot.** The rules, and the state of the RTL, were
   [committed](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/c92fd1b) before a public random number picked them from Saleae's lists of analyzers:
   PJON, the GameCube and N64 controller, SMBus with error codes, SDQ (the wire on which an iPhone asks its cable what it is)
-  and Luos. All five run in simulation. [docs/drawn.md](docs/drawn.md) says how, who judges them and what they leave out.
+  and Luos. All five run in simulation, and so do the other 23 that were in the hat. [docs/drawn.md](docs/drawn.md) says how, who judges them and
+  what they leave out.
 - **Most of the list is not our own choice either.** The sigrok project has decoders for some fifty protocols that run over bare wires, and
-  every one that fits on eight pins has a program here. sigrok reads each of them correctly, and
-  [a test](test/model/test_coverage.py) compares the two lists.
-- **Programs are small.** The middle one of the 66 has 40 instructions, and the largest, the USB mouse, 205. The memory holds 512.
-  56 of the programs need only one of the four threads.
+  every one that fits on eight pins has a program here. sigrok reads each of them correctly. The same holds for the protocols among the
+  RP2040's official PIO examples, except HUB75, which needs 14 wires. [A test](test/model/test_coverage.py) compares the lists.
+- **Programs are small.** The middle one of the 115 has 55 instructions, and the largest, a mouse at USB full speed, 293. The memory holds 512.
+  88 of the programs need only one of the four threads.
 
 | Family | Examples |
 |---|---|
-| Computers and networks | **USB low-speed mouse, 10BASE-T Ethernet sent and received**, USB Power Delivery, LPC, MDIO, PS/2, SD card |
-| Chip to chip | SPI and I2C as controller and as target, 1-Wire, Microwire, parallel bus, displays, WS2812 |
-| Vehicles and industry | **CAN with arbitration**, FlexRay, LIN, Modbus, DMX512, DALI, stepper motors, servos |
-| Debug and programming | JTAG, SWD, SWIM, PDI |
-| Sound and picture | I2S, TDM, **AC '97, where the sound chip makes the clock**, S/PDIF, HDMI CEC |
-| Radio, light and cards | infrared and radio remotes, contactless cards, three kinds of identity tags, Wiegand, Qi charging |
+| Computers and networks | **USB mouse at low and at full speed, 10BASE-T Ethernet sent and received**, USB Power Delivery, DisplayPort AUX, LPC, MDIO, HDLC, PS/2, SD card and SDIO |
+| Chip to chip | SPI and I2C as controller and as target, **I3C, quad SPI flash at 15 MHz**, 1-Wire, SMBus, RFFE, Microwire, parallel bus, displays, light strips |
+| Vehicles and industry | **CAN and CAN FD with arbitration**, FlexRay, MIL-STD-1553, ARINC 429, KNX, LIN, SENT, BiSS-C, Modbus, M-Bus, DMX512, DALI, servos, drone and stepper motors |
+| Debug and programming | JTAG, SWD, SWIM, PDI, UPDI, Spy-Bi-Wire, C2, PIC, CH32 |
+| Sound and picture | I2S, TDM, **AC '97, where the sound chip makes the clock**, S/PDIF, time code, HDMI CEC, MIPI DSI at low power |
+| Radio, light and cards | infrared and radio remotes, smart cards, contactless cards, three kinds of identity tags, Wiegand, Qi charging |
+| Games and instruments | game controllers from the NES to the GameCube, a logic analyzer, an audio analyzer, HP's signature analysis, a pulse generator |
 
 [docs/protocols.md](docs/protocols.md) lists all of them and says who judges each in the tests: a decoder written by others, or a
 model of the device at the other end. What does not fit are buses of more than eight wires and bits shorter than about four clocks.
@@ -101,8 +119,8 @@ device misreads. `make web` serves the same page locally.
 |---|---|
 | Design | complete: 47,558 cells and two memories on 1724 x 711 um |
 | Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
-| Tests | 110 on the chip. On the reference model 176 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
-| FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
+| Tests | 168 on the chip. On the reference model 351 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
+| FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C, SPI and I2S. [fpga/README.md](fpga/README.md) |
 
 ## Try it
 
@@ -112,7 +130,7 @@ the CMOS5L flip-flops unknown). sigrok-cli adds the independent decoders. Set `I
 
 ```sh
 make setup       # once: support tools, Python environment, cell library
-make model       # every protocol program on the reference model, two minutes
+make model       # every protocol program on the reference model, a few minutes
 make -j4 check   # everything
 ```
 
@@ -125,6 +143,7 @@ chip through the Tiny Tapeout demo board ([`demoboard.py`](tools/vernier/demoboa
 
 | | |
 |---|---|
+| [docs/writeup.md](docs/writeup.md) | the short version of all of these |
 | [docs/architecture.md](docs/architecture.md) | how it works and why it is built this way, with its limits |
 | [docs/isa.md](docs/isa.md) | the instruction set. The assembler, the model and the RTL are written from it |
 | [docs/protocols.md](docs/protocols.md) | the programs |
