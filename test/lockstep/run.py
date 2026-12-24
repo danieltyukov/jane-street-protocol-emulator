@@ -95,14 +95,22 @@ def thread_source(rng, tid, length):
         elif k < 0.93:
             L.append(f"in {reg()}")
         elif k < 0.95:
-            L.append(f"signal {1 << rng.randrange(4)}")
-        elif k < 0.97:
+            L.append(f"signal {rng.randrange(16)}")
+            if rng.random() < 0.5:
+                L += [f"signal {1 << tid}", "await"]
+        elif k < 0.965:
             L += list(setup())
+        elif k < 0.98:
+            L.append(rng.choice([f"push {reg()}", f"push {reg()}", f"pop {reg()}"]))
+        elif k < 0.985:
+            L += ["gett r4", f"add r4, r4, {rng.randrange(-300, 3000)}", "sett r4"]
+        elif k < 0.99:
+            L.append(f"jal r6, sub{tid}")
         else:
             L += [f"li r6, {rng.randrange(1, 4)}", f"l{tid}_{label}: add r1, r1, r6", "sub r6, r6, 1",
                   f"bne r6, 0, l{tid}_{label}"]
             label += 1
-    return L + ["halt"]
+    return L + ["halt", f"sub{tid}: add r5, r5, r6", "jr r6"]
 
 
 def stimulus(rng, cycles):
@@ -147,7 +155,9 @@ def compare(seed, cycles, exe, keep, detailed=None):
         lines = [x.split() for x in (d / "trace.txt").read_text().splitlines()]
     edges = [(int(a), int(b), int(c, 16), int(v)) for k, a, b, c, v in (x for x in lines if x[0] == "E")]
     pins = [(int(x[1]), int(x[2], 16)) for x in lines if x[0] == "P"]
-    w = World(prog, replay=dict(edges=edges, pins=pins), start=20)
+    mail = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "W"]
+    out = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "O"]
+    w = World(prog, replay=dict(edges=edges, pins=pins, mail=mail, taken=[c for c, _, _ in out]), start=20)
     w.dmem, w.skew = data, skew
     w.trace, w.now = [], 0
     end = cycles * 256
@@ -165,6 +175,8 @@ def compare(seed, cycles, exe, keep, detailed=None):
             name = isa.OPNAME.get(prog.words[int((b[3] if b else a[2]))] >> 27)
             m = a and f"clock {a[0]} thread {a[1]} pc {a[2]} T {a[3]:08x} r {a[4]:08x}"
             return f"seed {seed}: instruction {i} ({name}): model {m}, chip {' '.join(b[1:]) if b else None}", {}
+    if w.taken != [(t, v) for c, t, v in out if c < cycles]:
+        return f"seed {seed}: the words for the host differ", {}
     # edges at the pins
     near = slipped = 0
     for p in range(8):
@@ -194,6 +206,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
     for x in theirs:
         n = isa.OPNAME.get(prog.words[int(x[3])] >> 27)
         seen[n] = seen.get(n, 0) + 1
+    seen["words to the host"], seen["threads halted"] = len(w.taken), sum(not t.running for t in w.threads)
     seen["pin edges"] = sum(len(x) - 1 for x in w.wave)
     seen["flagged edges"], seen["late edges"] = near, slipped
     seen["late programs"] = int(int(flags[1], 16) != 0)

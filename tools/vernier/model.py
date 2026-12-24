@@ -65,7 +65,8 @@ class Thread:
 class World:
     def __init__(self, program, clock=None, replay=None, start=-4):
         """replay: input side recorded from the hardware, as {"edges": [(clock, thread, time, level)],
-        "pins": [(clock, levels)]}, clocks being those at which a program can first use them.
+        "pins": [(clock, levels)], "mail": [(clock, thread, word)], "taken": [clock]}, clocks being those at which a
+        program can first use them, or notice that the host took a word.
         start: the clock in which the host's start pulse is active."""
         self.imem = list(program.words) + [0] * (isa.IMEM_WORDS - len(program.words))
         self.dmem = [0] * isa.DMEM_WORDS
@@ -74,6 +75,7 @@ class World:
         self.threads = [Thread(i) for i in range(4)]
         self.mail = [deque() for _ in range(4)]
         self.from_host, self.to_host = self.mail[0], deque()
+        self.taken = []                                # words a replayed host took
         self.mode = ["pp"] * 8                         # pp, od, in, or tri: driven while pin ^ 1 is high
         self.skew = [0] * 8
         self.out = [1] * 8                             # what the chip drives
@@ -90,11 +92,21 @@ class World:
         if replay:
             for clock_, tid, when, level in replay["edges"]:
                 self.at(clock_ * UNITS, self._timer, self.threads[tid], when, level, phase=TIMER)
+            for clock_, tid, word in replay.get("mail", ()):
+                self.at(clock_ * UNITS, self._post, tid, word, phase=TIMER)
+            for clock_ in replay.get("taken", ()):
+                self.at(clock_ * UNITS, lambda: self.taken.append(self.to_host.popleft()), phase=TIMER)
         for tid, pc in program.entry.items():
             t = self.threads[tid]
             t.pc, t.running = pc, True
             fetch = start + 1 + (tid - start) % 4             # the first fetch slot after the pulse
             self.at((fetch + 3) * UNITS, self._step, t, phase=STEP)
+
+    def _post(self, tid, word):
+        """The chip has one mailbox: a new word replaces one that nobody took."""
+        for m in self.mail:
+            m.clear()
+        self.mail[tid].append(word)
 
     # -- time
     def units(self, seconds):

@@ -44,6 +44,25 @@ module tb;
     $finish;
   end
 
+  // The host leaves a word for some thread every 48 clocks, whether or not the last one was taken, and takes a word
+  // out halfway between.
+  reg         f_we = 0, f_read = 0;
+  reg  [4:0]  f_addr = 0;
+  reg  [31:0] f_word = 32'h2545f491;
+  initial begin force dut.reg_we = f_we; force dut.reg_read = f_read; force dut.reg_addr = f_addr; force dut.h_wdata = f_word; end
+  always @(posedge clk) if (zero > 0) begin
+    #1 f_we = 0; f_read = 0;
+    if (dut.now > 30 && dut.now % 48 == 0) begin
+      f_word = f_word ^ f_word << 13; f_word = f_word ^ f_word >> 17; f_word = f_word ^ f_word << 5;
+      f_we = 1; f_addr = {3'b011, f_word[9:8]};
+      $fwrite(f, "W %0d %0d %h\n", dut.now, f_word[9:8], f_word);
+    end
+    if (dut.now % 48 == 24 && dut.out_n != 0) begin
+      f_read = 1; f_addr = 5'h04;
+      $fwrite(f, "O %0d %0d %h\n", dut.now, dut.out[33:32], dut.out[31:0]);
+    end
+  end
+
   initial begin                                    // outside levels: time in 1/256 clock, pin, level
     wait (zero > 0);
     s = $fopen(stim, "r");
