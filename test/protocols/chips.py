@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Buses between chips, displays and cards. Each judge follows the public description named above it and sees only the wire."""
 from protocols.bench import program
+from protocols.devices import crc7
+from protocols.drawn import crc
 
 
 # -- HD44780: https://www.sparkfun.com/datasheets/LCD/HD44780.pdf, figures 24 to 26 and table 6, with the bus times for the
@@ -464,4 +466,139 @@ async def qspi(bench):
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi}
+# -- SDIO: SDIO simplified specification 3.00, https://www.sdcard.org/downloads/pls/, chapters 3 and 5 (commands and answers), and
+#    physical layer simplified specification 3.01, section 4.5 (checksums with examples). The simplified versions leave out how many
+#    clocks lie between things; that is table 4-24 of SanDisk's SD Card Product Manual 2.2
+
+class SdioCard:
+    """A card with a few registers. Function 0 begins with the 43 of an SDIO 3.0 card, function 1 is memory."""
+
+    def __init__(self, w):
+        self.w, self.bits, self.quiet, self.state, self.asked = w, None, 0, "idle", []
+        self.lines = {0: [], 2: []}                                            # what the card sends, one entry for each clock
+        self.moved, self.rose, self.fell, self.clocks = {0: 0, 2: 0}, None, None, 0
+        self.memory, self.ready, self.spoil, self.receiving, self.data = {(0, 0): 0x43}, 0, 0, None, None
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        s = lambda x: w.units(x - w.grid) - 2
+        if pin in self.moved:
+            assert self.rose is None or t - self.rose >= s(5e-9), "hold time"
+            self.moved[pin] = t
+        elif pin == 1 and level:
+            assert self.rose is None or t - self.rose >= s(2.5e-6), "at most 400 kHz"
+            assert all(t - m >= s(5e-9) for m in self.moved.values()), "set-up time"
+            self.rose, self.clocks = t, self.clocks + 1
+            self._command(w.level(0))
+            if self.receiving is not None and not self.lines[2]:
+                self._data(w.level(2))
+        elif pin == 1:
+            for line, bits in self.lines.items():
+                if bits:
+                    bit = bits.pop(0)
+                    w.drive(line, None if bit else 0, t + w.units(14e-9))
+
+    def _command(self, bit):
+        if self.lines[0]:
+            assert self.bits is None
+            self.quiet = 0
+        elif self.bits is None:
+            self.quiet += 1
+            if not bit:
+                assert self.clocks > 74 and self.quiet > 8, "eight clocks after everything, 74 at the start"
+                self.bits = [0]
+        else:
+            self.bits.append(bit)
+            if len(self.bits) == 48:
+                bits, self.bits, self.quiet = self.bits, None, 0
+                value = lambda a, b: int("".join(map(str, bits[a:b])), 2)
+                assert bits[1] and bits[47] and crc7(bits[:40]) == value(40, 47), "command"
+                self.asked.append(value(2, 8))
+                self._answer(value(2, 8), value(8, 40))
+
+    def _answer(self, number, a):
+        """An answer begins after 2 to 64 clocks, data 2 clocks after the command or later."""
+        after, name = 5, number
+        if number == 5 and self.state == "idle":
+            assert a in (0, 0x300000), "3.2 to 3.4 V"
+            self.ready += a > 0
+            name, word = 0x3F, (self.ready > 1) << 31 | 1 << 28 | 0xFF8000     # one function, 2.7 to 3.6 V
+        elif number == 3 and self.ready > 1 and self.state != "command":
+            self.state, word = "standby", 0x12340500
+        elif number == 7 and self.state == "standby" and a >> 16 == 0x1234:
+            self.state, word = "command", 0x0700
+        elif number in (52, 53) and self.state == "command":
+            function, at = a >> 28 & 7, a >> 9 & 0x1FFFF
+            word = (0x20 if number == 53 else 0x10) << 8
+            if number == 52:
+                if a >> 31:
+                    self.memory[function, at] = a & 0xFF ^ (0x80 if a >> 27 & 1 else 0)          # not every register reads as written
+                word |= self.memory.get((function, at), 0) if not a >> 31 or a >> 27 & 1 else a & 0xFF
+            else:
+                assert a >> 26 & 3 == 1, "bytes, to one address after the other"
+                self.place = function, at, a & 0x1FF or 512
+                if a >> 31:
+                    self.receiving = []
+                else:
+                    data = bytes(self.memory.get((function, at + i), 0) for i in range(self.place[2]))
+                    check = crc(data, 16, 0x1021) ^ self.spoil
+                    self.lines[2] = [1] * 9 + [0] + self._bits(data + check.to_bytes(2, "big")) + [1]
+        else:
+            return                                                             # not allowed now: no answer
+        out = self._bits(bytes([name]) + word.to_bytes(4, "big"))
+        out += [1] * 8 if name == 0x3F else [crc7(out) >> i & 1 for i in range(6, -1, -1)] + [1]
+        if self.spoil and number == 52:
+            out[20] ^= 1
+        self.lines[0] = [1] * after + out + [1]
+
+    @staticmethod
+    def _bits(data):
+        return [b >> i & 1 for b in data for i in range(7, -1, -1)]
+
+    def _data(self, bit):
+        if self.receiving or not bit:
+            assert self.quiet >= 2 and not self.lines[0], "two clocks between the answer and the data"
+            self.receiving.append(bit)
+        function, at, count = self.place
+        if len(self.receiving) == 1 + 8 * count + 16 + 1:
+            bits, self.receiving = self.receiving, None
+            data = int("".join(map(str, bits[1:-1])), 2).to_bytes(count + 2, "big")
+            assert bits[-1], "end bit"
+            good = not self.spoil and crc(data[:-2], 16, 0x1021) == int.from_bytes(data[-2:], "big")
+            if good:
+                self.memory.update({(function, at + i): b for i, b in enumerate(data[:-2])})
+            self.lines[2] = [1, 1, 0] + ([0, 1, 0] if good else [1, 0, 1]) + [1] + [0] * 12 * good + [1]
+
+
+async def sdio(bench):
+    assert crc7(SdioCard._bits(bytes.fromhex("4000000000"))) == 0b1001010 and crc7(SdioCard._bits(bytes.fromhex("5100000000"))) == 0b0101010
+    assert crc(b"\xff" * 512, 16, 0x1021) == 0x7FA1                            # the examples of section 4.5
+    w = await bench.open(program("sdio"), modes={0: "od", 1: "od", 2: "od"})
+    card, expect, block, back = SdioCard(w), [], bytes.fromhex("0123456789ab"), 1 << 31
+    direct = lambda write, function, at, value=0, raw=0: write << 31 | function << 28 | raw << 27 | at << 9 | value
+
+    async def ask(words, answer):
+        w.send(words)
+        expect.extend(answer)
+        await w.play(0.9e-3 + (len(words) + len(answer) + 1) * w.latency, until=lambda: len(w.words[0]) == len(expect))
+        assert w.words[0] == expect, card.asked
+
+    await ask([5, 0], [0, 0x10FF8000])
+    await ask([5, 0x300000], [0, 0x10FF8000])                                  # not ready yet
+    await ask([5, 0x300000], [0, 0x90FF8000])
+    await ask([3, 0], [0, 0x12340500])
+    await ask([7, 0x12340000], [0, 0x0700])
+    await ask([52, direct(0, 0, 0)], [0, 0x1043])
+    await ask([52, direct(1, 1, 0x1F123, 0x5A, 1)], [0, 0x10DA])               # read after write
+    await ask([back | len(block) << 8 | 53, direct(1, 1, 0x20) | 1 << 26 | len(block)], [0, 0x2000])
+    await ask([0x01234567, 0x89AB0000], [0])
+    assert bytes(card.memory[1, 0x20 + i] for i in range(6)) == block
+    await ask([len(block) << 8 | 53, direct(0, 1, 0x20) | 1 << 26 | len(block)], [0, 0x2000, 0x01234567, 0x89AB0000, 0])
+    await ask([3, 0], [1])                                                     # no answer in this state
+    card.spoil = 0x0100
+    await ask([52, direct(0, 0, 0)], [2, 0x1043 ^ 1 << 19])
+    assert not await w.flags() and not await w.flags(1)
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio}
