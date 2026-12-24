@@ -1,33 +1,40 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Edge placer: random edges at four step delays and two spacings, then the same bench on broken copies of the
-# design, each of which has to fail. At most JOBS (5) run at a time.
+# Unit benches of the timing blocks at the corners' step delays, then the same benches on broken copies of the
+# design, each of which has to fail. At most JOBS (5) simulations run at a time.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-O=$(mktemp -d); trap 'rm -rf "$O"' EXIT
-R=src/vn_placer.v
+O=$(mktemp -d); trap 'rm -rf "${O:?}"' EXIT
 slot() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-5}" ]; do wait -n; done; }
-one() { iverilog -g2012 -P tb_placer.PS="$2" -P tb_placer.MIN="$3" -o "$O/$1" src/vn_line.v "$4" test/unit/tb_placer.v &&
+# one NAME BLOCK STEP_PS PARAMETER=VALUE DESIGN_FILE
+one() { iverilog -g2012 -P "tb_$2.PS=$3" -P "tb_$2.$4" -o "$O/$1" src/vn_line.v "$5" "test/unit/tb_$2.v" &&
         timeout 60 vvp -n "$O/$1" | grep -v finish > "$O/$1.txt"; }
-for ps in 135 150 220 350; do for m in 1 2; do slot; one "good.$ps.$m" $ps $m $R & done; done
-# name | edit | the spacing that has to expose it
-i=0
-while IFS='|' read -r name edit m; do
-  i=$((i+1)); sed "$edit" $R > "$O/bad$i.v"
-  cmp -s $R "$O/bad$i.v" && { echo "FAIL edit no longer applies: $name"; touch "$O/broken"; }
-  echo "$name" > "$O/bad$i.name"; slot; one "bad$i.run" 220 "$m" "$O/bad$i.v" &
+want=0
+for ps in 135 150 220 350; do for m in 1 2; do slot; want=$((want+1)); one "good.p$ps.$m" placer $ps MIN=$m src/vn_placer.v & done; done
+for ps in 300 436 671; do for m in 0 1; do slot; want=$((want+1)); one "good.t$ps.$m" timer $ps PULSE=$m src/vn_timer.v & done; done
+# what is broken | block | the case that has to expose it | edit
+i=0; rc=0
+while IFS='|' read -r name block param edit; do
+  i=$((i+1)); sed "$edit" "src/vn_$block.v" > "$O/bad$i.v"; echo "$name" > "$O/bad$i.name"
+  cmp -s "src/vn_$block.v" "$O/bad$i.v" && { echo "FAIL edit no longer applies: $name"; rc=1; }
+  ps=220; [ "$block" = timer ] && ps=436
+  slot; one "bad$i.run" "$block" $ps "$param" "$O/bad$i.v" &
 done <<'LIST'
-half-clock start ignored|s/half  <= h1;/half  <= 1'b0;/|2
-fraction scaled by two|s/prod\[14:9\]/prod[13:8]/|2
-first line never set|s/if (!taken) sel0 <= tap1;/sel0 <= sel0;/|2
-only one line used|s/line  <= turn;/line  <= 1'b0;/|2
-too-close edges not reported|s/close <= change \&\& taken;/close <= 1'b0;/|1
-line retuned under an edge|s/if (!taken) sel\([01]\)/sel\1/|1
+half-clock start ignored|placer|MIN=2|s/half  <= h1;/half  <= 1'b0;/
+fraction scaled by two|placer|MIN=2|s/prod\[14:9\]/prod[13:8]/
+first line never set|placer|MIN=2|s/if (!taken) sel0 <= tap1;/sel0 <= sel0;/
+only one line used|placer|MIN=2|s/line  <= turn;/line  <= 1'b0;/
+too-close edges not reported|placer|MIN=1|s/close <= change \&\& taken;/close <= 1'b0;/
+line retuned under an edge|placer|MIN=1|s/if (!taken) sel\([01]\)/sel\1/
+time counted from the wrong end|timer|PULSE=0|s/: units\[7:0\];/: ~units[7:0];/
+level compared one clock late|timer|PULSE=0|s/edge_val <= now4;/edge_val <= was4;/
+top group of taps ignored|timer|PULSE=0|s/for (g = 7;/for (g = 3;/
+short pulses not reported|timer|PULSE=1|s/blur     <= .*/blur <= 1'b0;/
+blur without its margin|timer|PULSE=0|s/units < 11'd232/units < 11'd300/
 LIST
 wait
 cat "$O"/good.*.txt
-rc=0; [ -e "$O/broken" ] && rc=1
-[ "$(grep -l '^PASS' "$O"/good.*.txt | wc -l)" = 8 ] || rc=1
+[ "$(cat "$O"/good.*.txt | grep -c '^PASS')" = $want ] || rc=1
 for n in "$O"/bad*.name; do
   b=${n%.name}
   if grep -q '^FAIL' "$b.run.txt"; then echo "caught: $(cat "$n")"; else echo "FAIL not caught: $(cat "$n")"; rc=1; fi

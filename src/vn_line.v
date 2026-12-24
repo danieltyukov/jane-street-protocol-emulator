@@ -7,21 +7,26 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-// One inverting step. VN_CMOS5L: IHP cells. VN_XC7: one LUT. Otherwise a model with transport delay.
-module vn_step #(parameter integer PS = 220) (input wire a, output wire x);
+// One inverting step. WIDE = 1 takes the slower delay cell, for the edge timer. VN_CMOS5L: IHP cells. VN_XC7: one LUT. Otherwise a model with transport delay.
+/* verilator lint_off UNUSEDPARAM */  // each variant below uses one of the two
+module vn_step #(parameter integer PS = 220, parameter integer WIDE = 0) (input wire a, output wire x);
 `ifdef VN_CMOS5L
   wire m;
-  (* keep *) sg13cmos5l_dlygate4sd2_1 u_dly (.A(a), .X(m));
+  generate
+    if (WIDE != 0) begin : g_wide (* keep *) sg13cmos5l_dlygate4sd3_1 u_dly (.A(a), .X(m)); end
+    else           begin : g_fine (* keep *) sg13cmos5l_dlygate4sd2_1 u_dly (.A(a), .X(m)); end
+  endgenerate
   (* keep *) sg13cmos5l_inv_1         u_inv (.A(m), .Y(x));
 `elsif VN_XC7
   (* keep, DONT_TOUCH = "yes" *) LUT1 #(.INIT(2'b01)) u_lut (.I0(a), .O(x));
 `else
+  // Evaluated once at the start as well, so that a constant input settles the line before the first edge.
   reg r;
-  initial r = 1'b0;
-  always @(a) r <= #(PS / 1000.0) ~a;
+  always begin r <= #(PS / 1000.0) ~a; @(a); end
   assign x = r;
 `endif
 endmodule
+/* verilator lint_on UNUSEDPARAM */
 
 module vn_mux4 (input wire [3:0] a, input wire [1:0] s, output wire x);
 `ifdef VN_CMOS5L
@@ -32,13 +37,13 @@ module vn_mux4 (input wire [3:0] a, input wire [1:0] s, output wire x);
 endmodule
 
 // Tap k is the input after k steps, in the input's polarity.
-module vn_taps #(parameter integer PS = 220) (input wire a, output wire [63:0] tap);
+module vn_taps #(parameter integer PS = 220, parameter integer WIDE = 0) (input wire a, output wire [63:0] tap);
   wire [63:0] t;
   assign t[0] = a;
   genvar i;
   generate
     for (i = 0; i < 63; i = i + 1) begin : g_step
-      vn_step #(.PS(PS)) u_step (.a(t[i]), .x(t[i+1]));
+      vn_step #(.PS(PS), .WIDE(WIDE)) u_step (.a(t[i]), .x(t[i+1]));
     end
     for (i = 0; i < 64; i = i + 1) begin : g_tap
 `ifdef VN_CMOS5L
