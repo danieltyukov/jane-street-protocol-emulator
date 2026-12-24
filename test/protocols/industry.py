@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Vehicles, machines and measuring instruments. Each judge follows the public description named above it and sees only the wire."""
 from protocols.bench import program
+from protocols.devices import level_at
 from protocols.drawn import big, little, pulses
 
 
@@ -829,8 +830,124 @@ async def mbus(bench):
     return w
 
 
+# -- MIL-STD-1553B: the standard with a commentary on every paragraph,
+#    https://www.milstd1553.com/wp-content/uploads/2012/12/MIL-STD-1553B.pdf, 4.3.3 and 4.4.
+#    One message with all its words as an example: https://en.wikipedia.org/wiki/MIL-STD-1553 (1c21, answered by 1800 and 0002)
+
+class RemoteTerminals:
+    """The terminals of a bus, and the transceiver of the controller. Checks every half bit it sends, and answers."""
+    STATUS, DATA = "000111", "111000"                                  # the sync as RXN shows it, in half bits
+
+    def __init__(self, w, answers):
+        self.w, self.answers = w, answers                              # answers: command -> (response time, speed, words as half bits)
+        self.start, self.ended, self.messages = None, None, []
+        w.watch(self.edge)
+
+    @classmethod
+    def word(cls, value, sync=DATA, flaw=0):
+        bits = bits_of(value, 16)
+        return sync + "".join("01" if b else "10" for b in bits + [1 - sum(bits) % 2 ^ flaw])
+
+    def edge(self, w, t, pin, level):
+        if pin > 1:
+            return
+        if pin == 1:
+            w.drive(2, level, t + w.units(100e-9))                     # a receiver hears its own transmitter
+        if self.start is None:
+            if not level:
+                return                                                 # to rest after the reset
+            self.start = t
+            if self.ended is not None:
+                assert t + w.units(1.5e-6) - self.ended >= w.units(4e-6 - w.grid) - 2, "4 us between two messages"
+        k = (t - self.start) / w.units(0.5e-6)
+        assert abs(k - round(k)) < 0.002 + w.grid / 0.5e-6, "1 Mbit/s within 0.1 %"
+        if not w.level(0, t) and not w.level(1, t):
+            w.later(t + w.units(0.4e-6), lambda now: self.over(t))
+
+    def over(self, end):
+        w, at = self.w, lambda pin, k: level_at(w.wave[pin], self.start + w.units((k + 0.5) * 0.5e-6))
+        if self.start is None or w.level(0, end) or w.level(1, end) or any(t > end for t, _ in w.wave[0][-2:] + w.wave[1][-2:]):
+            return
+        halves = [(at(0, k), at(1, k)) for k in range(round((end - self.start) / w.units(0.5e-6)))]
+        assert len(halves) % 40 == 0 and all(a != b for a, b in halves), "whole words without a pause, on two opposite lines"
+        words = []
+        for i in range(0, len(halves), 40):
+            row = "".join(str(b) for a, b in halves[i:i + 40])
+            value = int("".join("1" if row[k:k + 2] == "01" else "0" for k in range(6, 38, 2)), 2)
+            assert row == self.word(value, self.DATA if i else self.STATUS), "sync, Manchester code or odd parity"
+            words.append(value)
+        command, count = words[0], words[0] & 31
+        if command >> 5 & 31 in (0, 31):                               # a mode code: from 16 on with one data word
+            count = count >> 4
+        else:
+            count = count or 32
+        assert len(words) - 1 == (0 if command >> 10 & 1 else count), "as many words as the command says"
+        self.messages.append(words)
+        self.start, self.ended = None, end - w.units(0.5e-6)           # the middle of the last bit
+        if command in self.answers:
+            self.say(*self.answers[command])
+
+    def say(self, response, speed, halves):
+        w, step, before, turn = self.w, self.w.units(0.5e-6 / speed), "0", 0
+        begin = self.ended + w.units(response) - 3 * step              # the middle of the first sync counts
+        for k, level in enumerate(halves + "0"):
+            if level != before:
+                w.drive(2, int(level), begin + k * step + turn % 2 * w.units(140e-9))         # crossings may be 150 ns off
+                before, turn = level, turn + 1
+        self.ended = begin + (len(halves) - 1) * step
+
+
+async def mil1553(bench):
+    w = await bench.open(program("mil1553"), modes={2: "in"}, low=[2])
+    word, status = RemoteTerminals.word, RemoteTerminals.STATUS
+    many = [i * 0x0421 ^ 0x8000 for i in range(32)]
+    ask = lambda terminal, count: terminal << 11 | 1 << 10 | 1 << 5 | count
+    said = lambda terminal, *data: word(terminal << 11, status) + "".join(map(word, data))
+    broken = said(12, 0x1234)[:50] + "00" + said(12, 0x1234)[52:]      # a bit without a crossing in its middle
+    answers = {0x1C21: (8e-6, 1, said(3, 2)),
+               0x2843: (4.02e-6, 0.999, said(5)), 0x2FE2: (11.9e-6, 1.001, said(5)), ask(6, 0): (6e-6, 0.999, said(6, *many)),
+               ask(7, 1): (12.4e-6, 1, said(7, 9)), ask(8, 1): (3.6e-6, 1, said(8, 9)),
+               ask(9, 1): (5e-6, 1, word(9 << 11, status) + word(9, flaw=1)), ask(10, 2): (5e-6, 1, said(10, 1)),
+               ask(11, 1): (5e-6, 1, said(11, 1, 2)), ask(12, 1): (5e-6, 1, broken), ask(13, 1): (5e-6, 1, said(14, 1)),
+               ask(15, 1): (5e-6, 1, word(15 << 11, status) + word(7, status)), ask(16, 1): (5e-6, 1, word(16 << 11) + word(7))}
+    dev = RemoteTerminals(w, answers)
+    # command, data to send, what has to come back, result
+    talk = [(0x1C21, [], [0x1800, 2], 0),
+            (0x2843, [0x0000, 0xFFFF, 0xA5C3], [0x2800], 0),           # the shortest response time
+            (0xF841, [0x1234], [], 0),                                 # a broadcast, which nobody answers
+            (0x2FE2, [], [0x2800], 0),                                 # mode code 2, and the longest response time
+            (ask(6, 0), [], [0x3000, *many], 0),
+            (ask(7, 1), [], [0x3800, 9], 3), (ask(8, 1), [], [0x4000, 9], 3),            # too late, too early
+            (ask(30, 1), [], [0, 0], 1),                               # not there
+            (ask(9, 1), [], [0x4800, 9], 2), (ask(10, 2), [], [0x5000, 1, 0], 2), (ask(11, 1), [], [0x5800, 1], 2),
+            (ask(12, 1), [], [0x6000], 2), (ask(13, 1), [], [0x7000], 2),
+            (ask(15, 1), [], [0x7800], 2), (ask(16, 1), [], [], 2)]
+    for command, data, back, result in talk:
+        before, count = len(w.words[0]), 1 + (command & 31 or 32) if command >> 10 & 1 else 1
+        count = 0 if command >> 11 == 31 else 1 if command == 0x2FE2 else count
+        w.send([count << 24 | len(data) << 16 | command] + data)
+        await w.play(1e-3 + 5 * w.latency, until=lambda: len(w.words[0]) > before and w.words[0][-1] >= 0x10000)
+        told = w.now
+        await w.play(1e-6)
+        got, end = w.words[0][before:-1], w.words[0][-1]
+        assert dev.messages.pop() == [command, *data] and not dev.messages
+        assert end & 0xFFFFF == 0x10000 | result, f"{command:x}"
+        if result != 1:
+            assert got == back[:len(got)] and (result == 2 or got == back), f"{command:x}"
+        else:
+            assert not got and told >= dev.ended + w.units(14e-6), "no answer may be assumed after 14 us"
+        if result in (0, 3) and back:
+            assert abs(end / 2 ** 20 / 60e6 - answers[command][0]) < 0.02e-6, "the response time"
+    before = len(w.words[0])
+    w.send([1 << 16 | 0xF841, 0x8000, 2 << 24 | 0x1C21])               # without waiting for the first to end, for the pause between two
+    await w.play(0.2e-3 + 4 * w.latency, until=lambda: len(w.words[0]) == before + 4)
+    assert dev.messages == [[0xF841, 0x8000], [0x1C21]] and w.words[0][before:before + 3] == [0x10000, 0x1800, 2]
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
          "hdlc": hdlc, "van": van, "can_fd": can_fd,
-         "mbus_meter": mbus_meter, "mbus": mbus}
+         "mbus_meter": mbus_meter, "mbus": mbus, "mil1553": mil1553}
