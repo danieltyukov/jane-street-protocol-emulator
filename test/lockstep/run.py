@@ -131,11 +131,14 @@ def compare(seed, cycles, exe, keep, detailed=None):
         data = [rng.getrandbits(32) for _ in range(256)]
         (d / "data.hex").write_text("\n".join(f"{w:08x}" for w in data))
         (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles)))
+        apart = random.Random(f"skew {seed}")                     # every other program runs with skewed pins
+        skew = [apart.randrange(-1024, 1024) if seed % 2 else 0 for _ in range(8)]
         entry = sum(pc << 9 * t for t, pc in prog.entry.items())
         for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
             if sim:
                 r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",
-                                    f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+entry={entry:x}", f"+who={who:x}"],
+                                    f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+entry={entry:x}", f"+who={who:x}",
+                                    f"+pins={sum(((s & 0x7FF) << 2 | 1) << 13 * p for p, s in enumerate(skew)):x}"],
                                    capture_output=True, text=True, timeout=300)
                 if r.returncode:
                     return f"seed {seed}: simulator: {(r.stdout + r.stderr)[-300:]}", {}
@@ -145,7 +148,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
     edges = [(int(a), int(b), int(c, 16), int(v)) for k, a, b, c, v in (x for x in lines if x[0] == "E")]
     pins = [(int(x[1]), int(x[2], 16)) for x in lines if x[0] == "P"]
     w = World(prog, replay=dict(edges=edges, pins=pins), start=20)
-    w.dmem = data
+    w.dmem, w.skew = data, skew
     w.trace, w.now = [], 0
     end = cycles * 256
     w.at(end, lambda: None)

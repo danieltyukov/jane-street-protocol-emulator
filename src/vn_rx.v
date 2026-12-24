@@ -48,31 +48,31 @@ module vn_rx (
   wire [23:0] view = now - 24'd4;
   wire [31:0] when = {view, 8'd0} - {24'd0, tm_ago};
 
-  // ---- edge queue, oldest in q[0]
-  reg [32:0] q [0:DEPTH-1];
+  // ---- edge queue
+  wire [32:0] q_in = {tm_level, when};
+  reg  [32:0] q_h;
+  always @(posedge clk) q_h <= q_in;
+  wire [33*DEPTH-1:0] q;
+  reg [1:0]  head, tail;               // oldest edge, next free place
   reg [2:0]  used, mute;
   assign edge_v     = used != 3'd0;
-  assign edge_level = q[0][32];
-  assign edge_time  = q[0][31:0];
+  assign {edge_level, edge_time} = q[33*head+:33];
   assign quiet      = flush || mute != 3'd0;
   wire take = tm_edge && timed[3] && enable && !quiet;
   wire [2:0] left = used - {2'd0, edge_pop};
   wire       room = left != DEPTH[2:0];
-  integer i;
+  vn_store #(.WORDS(DEPTH), .W(33)) u_q (.clk(clk), .rst_n(rst_n), .we(take && room ? 4'd1 << tail : 4'd0), .d(q_in), .held(q_h), .q(q));
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      used <= 3'd0; mute <= 3'd0; lost <= 1'b0;
+      used <= 3'd0; mute <= 3'd0; lost <= 1'b0; head <= 2'd0; tail <= 2'd0;
     end else begin
       used <= (clear || flush) ? 3'd0 : left + {2'd0, take && room};
+      head <= (clear || flush) ? 2'd0 : head + {1'd0, edge_pop};
+      tail <= (clear || flush) ? 2'd0 : tail + {1'd0, take && room};
       lost <= take && !room;
       if (flush)             mute <= 3'd5;
       else if (mute != 3'd0) mute <= mute - 3'd1;
     end
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) for (i = 0; i < DEPTH; i = i + 1) q[i] <= 33'd0;
-    else for (i = 0; i < DEPTH; i = i + 1)
-      if (take && left == i[2:0])         q[i] <= {tm_level, when};
-      else if (edge_pop && i < DEPTH - 1) q[i] <= q[i < DEPTH - 1 ? i + 1 : i];
 
   // ---- sampler
   reg  [5:0]  todo;

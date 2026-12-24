@@ -26,7 +26,9 @@ module vn_timer #(parameter integer PS = 436) (
     output reg        blur
 );
   wire [63:0] tap;
-  vn_taps #(.PS(PS), .WIDE(1)) u_taps (.a(d), .tap(tap));
+  wire        at_line;
+  vn_into u_into (.a(d), .x(at_line));
+  vn_taps #(.PS(PS), .WIDE(1)) u_taps (.a(at_line), .tap(tap));
 
   // Clocks 1 and 2: sample, and give a tap caught in the middle of its change a clock to settle.
   reg [63:0] s0, s1;

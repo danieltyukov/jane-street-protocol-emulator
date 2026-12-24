@@ -4,8 +4,8 @@
 run() plays one entry on the model or on the chip and returns the bench; decode() asks sigrok.
 """
 from protocols.bench import program
-from protocols.devices import (CanRival, CecFollower, Follower, OneWireSlave, Phy, ShiftRegister, SwdTarget, ethernet_frames,
-                               seconds, sigrok)
+from protocols.devices import (CanRival, CecFollower, Follower, GameConsole, OneWireSlave, Phy, SdCard, ShiftRegister,
+                               SwdTarget, ethernet_frames, seconds, sigrok)
 
 
 class Case:
@@ -101,6 +101,36 @@ CASES = [
     # even parity over the first twelve bits, odd parity over the last twelve
     Case("wiegand", [123 << 16 | 45678], 70e-3, dict(d0=0, d1=1), "wiegand:d0=d0:d1=d1:bitwidth_ms=2", "wiegand=state",
          [f"1 bits {b}" for b in f"1{123:08b}{45678:016b}1"], slow=True),
+    Case("usb_pd", [0x2161, 0x0801912C, 0x0002D0C8, 0x0041], 2e-3, dict(cc1=0), "usb_power_delivery:cc1=cc1",
+         "usb_power_delivery=sop:src:snk:payload:crc:eop:warnings", [
+         "SOP", "(r2) SRC[0]: SOURCE CAP", "[1] [Fixed] 5V 3A (15W) [unconstrained]", "[2] [Fixed] 9V 2A (18W)",
+         "CRC:58299276", "EOP", "SOP", "(r2) SNK[0]: GOOD CRC", "CRC:a8bb6cbb", "EOP"], modes={0: "tri"}, slow=True),
+    Case("sd_command", [0, 0, 0x908, 0x1AA, 0x937, 0, 0x929, 0x40FF8000, 0x402, 0, 0x903, 0], 2.6e-3, dict(cmd=0, clk=1),
+         "sdcard_sd:cmd=cmd:clk=clk", "sdcard_sd=cmd-0:cmd-8:cmd-55:acmd-41:cmd-2:cmd-3", [
+         "CMD0 (GO_IDLE_STATE): Reset all SD cards", "CMD8 (SEND_IF_COND): Send interface condition to card", "Reply: R7",
+         "CMD55 (APP_CMD): Next command is an application-specific command", "Reply: R1",
+         "ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process", "Reply: R3",
+         "CMD2 (ALL_SEND_CID): Ask card for CID number", "R2",
+         "CMD3 (SEND_RELATIVE_ADDR): Ask card for new relative card address (RCA)", "Reply: R6"], modes={0: "od"}, device=SdCard, slow=True,
+         answers=[0x08, 0x1AA, 0x13, 0x37, 0x120, 0x83, 0x3F, 0xC0FF8000, 0xFF,
+                  0x3F, *(int.from_bytes((SdCard.CID + b"\x25")[i:i + 4], "big") for i in range(0, 16, 4)),
+                  0x03, 0x12340500, 0x21]),
+    # A real tag repeats for as long as it has power. The decoder needs an edge on either side of a tag to read it.
+    Case("em4100", [0x1A, 0x2B3C4D5E] * 3, 110e-3, dict(data=0), "em4100:data=data", "em4100=tag", ["Tag: 1A2B3C4D5E"],
+         slow=True),
+    Case("qi", [0x101, 0x280, 0x103, 0x2FE], 90e-3, dict(qi=0), "qi:qi=qi", "qi=packets", ["Signal Strength: 128", "Checksum OK", "Control Error: -2", "Checksum OK"], slow=True),
+    Case("ir_rc6", [0x1040F], 100e-3, dict(ir=0), "ir_rc6:ir=ir", "ir_rc6=fields", ["Synchronisation", "Startbit", "Field: 0", "Toggle: 1", "Address: 04", "Data: 0F"], slow=True),
+    Case("flexray", [0x3805 << 16 | 3 << 8 | 9, 0x11223344, 0x55660000], 200e-6, dict(ch=0), "flexray:channel=ch",
+         "flexray=fields", ["Transmission start sequence", "FSS", "Reserved bit: 0", "Payload preamble indicator: 0",
+         "Null frame indicator: data frame", "Sync frame indicator: 1", "Startup frame indicator: 1", "Frame ID: 5",
+         "Payload length: 3", "Header CRC: 0x2E7 (OK)", "Cycle: 9",
+         *(f"Data byte {i}: 0x{i + 1}{i + 1}" for i in range(6)), "Frame CRC: 0x18C073 (OK)", "Frame end sequence",
+         "Channel idle delimiter"]),
+    Case("nes_gamepad", [0x90], 5e-3, dict(clk=1, miso=2), "spi:clk=clk:miso=miso,nes_gamepad", "nes_gamepad", ["A + Start"] * 3,
+         modes={0: "in", 1: "in"}, device=lambda w: GameConsole(w, 1e-3)),
+    Case("uart_tx", [0x90, 60, 100, 0x80, 60, 0], 3e-3, dict(rx=0), "uart:baudrate=31250:rx=rx,midi", "midi=text-verbose", [
+         "Channel 1: note on (note = 60 'C4', velocity = 100)", "Channel 1: note off (note = 60 'C4', velocity = 0)"],
+         BAUD=31250, slow=True),
 ]
 
 

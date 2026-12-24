@@ -20,19 +20,21 @@ module tb;
   real    w_at;
   reg [35:0] entry;
   reg [3:0]  who;
+  reg [103:0] pins;                                // per pin, from the lowest: skew (11 bits) and mode (2)
   function [31:0] units(input real t); units = $rtoi((t - zero) / TCK * 256.0 + 0.5); endfunction
 
   initial begin
     if (!$value$plusargs("prog=%s", prog) || !$value$plusargs("stim=%s", stim) || !$value$plusargs("trace=%s", trace)
         || !$value$plusargs("data=%s", data) || !$value$plusargs("cycles=%d", cycles)
-        || !$value$plusargs("entry=%h", entry) || !$value$plusargs("who=%h", who)) $fatal(1, "missing argument");
+        || !$value$plusargs("entry=%h", entry) || !$value$plusargs("who=%h", who)
+        || !$value$plusargs("pins=%h", pins)) $fatal(1, "missing argument");
     $readmemh(prog, dut.u_imem.mem);
     $readmemh(data, dut.u_dmem.mem);
     f = $fopen(trace, "w");
     #40 @(negedge clk) rst_n = 1;
     wait (dut.rst);
     @(posedge clk) zero = $realtime - TCK;         // now became 1
-    #1 dut.entry = entry; dut.mode = 16'h5555;
+    #1 dut.u_entry.r = entry; dut.u_pin.r = pins;
     while (dut.now != 24'd20) @(posedge clk) #1;
     dut.start = who;                               // cleared by the design at the next clock
     while (dut.now < cycles) @(posedge clk) #1;
@@ -60,7 +62,7 @@ module tb;
       if (dut.u_core.op == 5'd8) $fwrite(f, "R %0d %0d %0d %h -\n", dut.now, dut.u_core.t, dut.u_core.pc[dut.u_core.t], dut.u_core.T);
       else $fwrite(f, "R %0d %0d %0d %h %h\n", dut.now, dut.u_core.t, dut.u_core.pc[dut.u_core.t],
                    dut.u_core.t_we ? dut.u_core.t_n : dut.u_core.T,
-                   dut.u_core.w_en ? dut.u_core.w_d : dut.u_core.regs[{dut.u_core.t, dut.u_core.rd}]);
+                   dut.u_core.w_en ? dut.u_core.w_d : dut.u_core.regs[32*{dut.u_core.t, dut.u_core.rd}+:32]);
     for (n = 0; n < 4; n = n + 1) if (dut.tm_edge[n])
       $fwrite(f, "E %0d %0d %h %b\n", dut.now + 1, n, {dut.now - 24'd4, 8'd0} - dut.tm_ago[8*n+:8], dut.tm_level[n]);
     if (dut.pins4 !== dut.pins5) $fwrite(f, "P %0d %h\n", dut.now + 1, dut.pins4);

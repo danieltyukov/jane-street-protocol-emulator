@@ -21,6 +21,7 @@ project:
     - "vn_core.v"
     - "vn_rx.v"
     - "vn_pins.v"
+    - "vn_store.v"
     - "vn_placer.v"
     - "vn_timer.v"
     - "vn_line.v"

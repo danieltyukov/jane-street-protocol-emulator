@@ -33,6 +33,7 @@ module vn_pins #(parameter integer PS = 220) (
     output wire [7:0]   close           // an edge follows too soon for its delay line to be set
 );
   localparam integer DEPTH = 3;
+  localparam [1:0]  LAST  = DEPTH[1:0] - 2'd1;
   localparam [23:0] AHEAD = 24'd9;      // clocks before its time an action leaves the thread's queue
   localparam [4:0]  PLACE = 5'd3;       // clocks from the placer's request to the edge
 
@@ -42,16 +43,22 @@ module vn_pins #(parameter integer PS = 220) (
   wire [7:0]  pin_full;
   reg  [3:0]  grant;
 
+  wire [49:0] act = {act_time, act_mask, act_value, act_two, act_bit};
+  reg  [49:0] act_h;
+  always @(posedge clk) act_h <= act;
+
   genvar g, p;
   generate for (g = 0; g < 4; g = g + 1) begin : g_thread
-    reg [49:0] q [0:DEPTH-1];
-    reg [1:0]  used;
+    wire [50*DEPTH-1:0] q;
+    reg [1:0]  used, head, tail;        // oldest entry, next free one
     reg        second;                  // the first half of the head entry is out
     wire       push = act_v && thread == g[1:0];
     wire [31:0] h_time;
     wire [7:0]  h_mask, h_value;
     wire        h_two, h_bit;
-    assign {h_time, h_mask, h_value, h_two, h_bit} = q[0];
+    assign {h_time, h_mask, h_value, h_two, h_bit} = q[50*head+:50];
+    vn_store #(.WORDS(DEPTH), .W(50)) u_q (.clk(clk), .rst_n(rst_n), .we(push ? {{DEPTH-1{1'b0}}, 1'b1} << tail : {DEPTH{1'b0}}),
+        .d(act), .held(act_h), .q(q));
     wire [2:0] code   = s_code[3*g+:3];
     /* verilator lint_off UNUSEDSIGNAL */
     wire [7:0] dat    = s_data[8*g+:8];
@@ -76,20 +83,15 @@ module vn_pins #(parameter integer PS = 220) (
     assign full[g]  = used == DEPTH[1:0];
     assign empty[g] = used == 2'd0;
     wire pop = grant[g] && (second || !h_two);
-    wire [1:0] left = used - {1'd0, pop};
-    integer i;
     always @(posedge clk or negedge rst_n)
-      if (!rst_n) begin used <= 2'd0; second <= 1'b0; end
-      else if (clear[g]) begin used <= 2'd0; second <= 1'b0; end
+      if (!rst_n) begin used <= 2'd0; second <= 1'b0; head <= 2'd0; tail <= 2'd0; end
+      else if (clear[g]) begin used <= 2'd0; second <= 1'b0; head <= 2'd0; tail <= 2'd0; end
       else begin
-        used <= left + {1'd0, push};
+        used <= used - {1'd0, pop} + {1'd0, push};
+        if (pop)  head <= (head == LAST) ? 2'd0 : head + 2'd1;
+        if (push) tail <= (tail == LAST) ? 2'd0 : tail + 2'd1;
         if (grant[g]) second <= h_two && !second;
       end
-    always @(posedge clk or negedge rst_n)
-      if (!rst_n) for (i = 0; i < DEPTH; i = i + 1) q[i] <= 50'd0;
-      else for (i = 0; i < DEPTH; i = i + 1)
-        if (push && left == i[1:0])   q[i] <= {act_time, act_mask, act_value, act_two, act_bit};
-        else if (pop && i < DEPTH-1)  q[i] <= q[i < DEPTH-1 ? i + 1 : i];
   end endgenerate
 
   // A thread's action goes to all its pins at once, or waits if a lower thread wants one of them or one is full.
@@ -115,24 +117,31 @@ module vn_pins #(parameter integer PS = 220) (
         end
     end
     wire [12:0] shifted = in_time + {{2{skew[11*p+10]}}, skew[11*p+:11]};
-    reg  [13:0] f [0:3];
+    wire [13:0] in_word = {shifted, in_val};
+    reg  [13:0] in_h;
+    always @(posedge clk) in_h <= in_word;
+    wire [55:0] f;
+    reg  [1:0]  head, tail;
     reg  [2:0]  cnt;
-    wire [4:0]  togo = f[0][13:9] - now[4:0] - PLACE;
+    vn_store #(.WORDS(4), .W(14)) u_f (.clk(clk), .rst_n(rst_n), .we(in_v ? 4'd1 << tail : 4'd0), .d(in_word), .held(in_h), .q(f));
+    wire [4:0]  at;
+    wire [7:0]  frac;
+    wire        val;
+    assign {at, frac, val} = f[14*head+:14];
+    wire [4:0]  togo = at - now[4:0] - PLACE;
     wire        fire = cnt != 3'd0 && (togo[4] || togo == 5'd0);
-    wire [2:0]  rest = cnt - {2'd0, fire};
     assign pin_full[p] = cnt[2];
     reg         was;                 // a late action that changes nothing is no late edge
-    assign slip[p] = fire && togo[4] && f[0][0] != was;
-    integer j;
+    assign slip[p] = fire && togo[4] && val != was;
     always @(posedge clk or negedge rst_n)
-      if (!rst_n) begin cnt <= 3'd0; was <= 1'b1; end
-      else begin cnt <= rest + {2'd0, in_v}; if (fire) was <= f[0][0]; end
-    always @(posedge clk or negedge rst_n)
-      if (!rst_n) for (j = 0; j < 4; j = j + 1) f[j] <= 14'd0;
-      else for (j = 0; j < 4; j = j + 1)
-        if (in_v && rest == j[2:0]) f[j] <= {shifted, in_val};
-        else if (fire && j < 3)     f[j] <= f[j < 3 ? j + 1 : 3];
-    vn_placer #(.PS(PS)) u_pl (.clk(clk), .rst_n(rst_n), .ev(fire), .val(f[0][0]), .frac(f[0][8:1]),
+      if (!rst_n) begin cnt <= 3'd0; was <= 1'b1; head <= 2'd0; tail <= 2'd0; end
+      else begin
+        cnt  <= cnt - {2'd0, fire} + {2'd0, in_v};
+        head <= head + {1'd0, fire};
+        tail <= tail + {1'd0, in_v};
+        if (fire) was <= val;
+      end
+    vn_placer #(.PS(PS)) u_pl (.clk(clk), .rst_n(rst_n), .ev(fire), .val(val), .frac(frac),
                                .half_steps(half_steps), .high(high), .y(y[p]), .close(close[p]));
   end endgenerate
 endmodule

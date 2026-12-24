@@ -447,3 +447,72 @@ class CecFollower:
             self.n = 0
         elif self.n is not None:
             self.n += 1
+
+
+def crc7(bits):
+    crc = 0
+    for b in bits:
+        crc = (crc << 1 ^ (0x09 if (crc >> 6 & 1) ^ b else 0)) & 0x7F
+    return crc
+
+
+class SdCard:
+    """Identification in native mode: CMD0, 8, 55 with ACMD41, 2 and 3. Ignores a command whose checksum is wrong."""
+    CID = bytes.fromhex("03534453433332478012345678015a")
+
+    def __init__(self, world, cmd=0, clk=1):
+        self.w, self.cmd, self.clk, self.bits, self.out, self.app = world, cmd, clk, None, [], False
+        self.asked = []
+        world.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin != self.clk:
+            return
+        if level and not self.out:                                       # takes a bit at the rise
+            bit = w.level(self.cmd)
+            if self.bits is None:
+                self.bits = [0] if not bit else None
+            else:
+                self.bits.append(bit)
+                if len(self.bits) == 48:
+                    self.out = self.answer(self.bits)
+                    self.bits = None
+        elif not level and self.out:                                     # gives one after the fall
+            bit = self.out.pop(0)
+            w.drive(self.cmd, None if bit else 0, t + w.units(14e-9))
+
+    def answer(self, bits):
+        value = lambda a, b: int("".join(map(str, bits[a:b])), 2)
+        number, argument = value(2, 8), value(8, 40)
+        self.asked.append((number, argument))
+        if bits[1] != 1 or bits[47] != 1 or crc7(bits[:40]) != value(40, 47):
+            return []
+        app, self.app = self.app, number == 55
+        body = {8: (8, argument), 55: (55, 0x120), 3: (3, 0x12340500), 41: (63, 0xC0FF8000)}.get(number)
+        as_bits = lambda v, n: [v >> i & 1 for i in range(n - 1, -1, -1)]
+        if number == 2:
+            cid = as_bits(int.from_bytes(self.CID, "big"), 120)
+            out = as_bits(0x3F, 8) + cid + as_bits(crc7(cid), 7) + [1]
+        elif body is None or (number == 41 and not app):
+            return []
+        else:
+            out = as_bits(body[0], 8) + as_bits(body[1], 32)
+            out += (as_bits(crc7(out), 7) if number != 41 else [1] * 7) + [1]
+        return [1] * 5 + out + [1]
+
+
+class GameConsole:
+    """Latches the controller and clocks eight bits out of it, every `every` seconds."""
+
+    def __init__(self, world, every, latch=0, clock=1, data=2):
+        self.w, self.seen = world, []
+        at = lambda s: world.now + world.units(s)
+        world.drive(latch, 0)
+        world.drive(clock, 1)
+        for n in range(3):
+            start = (n + 1) * every
+            world.drive(latch, 1, at(start))
+            world.drive(latch, 0, at(start + 12e-6))
+            for i in range(8):
+                world.drive(clock, 0, at(start + 18e-6 + i * 12e-6))
+                world.drive(clock, 1, at(start + 24e-6 + i * 12e-6))

@@ -49,21 +49,23 @@ module tt_um_danieltyukov_protocol_emulator (
                   .mem_req(h_req), .mem_we(h_we), .mem_addr(h_addr), .wdata(h_wdata), .mem_gnt(h_gnt),
                   .mem_rvalid(|h_rd), .mem_rdata(h_rd[1] ? dmem_q : imem_q),
                   .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read),
-                  .status({uo_out[1], mail_v != 4'd0, uo_out[7:6], running, out_n, out_q[0][33:32], 3'b101}));
+                  .status({uo_out[1], mail_v != 4'd0, uo_out[7:6], running, out_n, out[33:32], 3'b101}));
 
   // ---- registers
-  reg  [35:0] entry;
+  wire [35:0] entry;
   reg  [3:0]  start, stop, late, blur, lost, mail_v;
   reg  [7:0]  close;
-  reg  [31:0] mail, late_time;         // one word on its way to a thread; T of the first late action
+  wire [31:0] mail;                    // one word on its way to a thread
+  reg  [31:0] late_time;               // T of the first late action
   reg  [1:0]  late_who;
-  reg  [15:0] mode;
-  reg  [87:0] skew;
-  reg  [7:0]  half_steps;
-  reg  [7:0]  high;
-  reg  [9:0]  step_len;
-  reg  [3:0]  loop;                    // bit 3: the edge timers listen to the placer of pin 2:0 instead of the pads
-  reg  [33:0] out_q [0:3];             // words for the host, with the thread they come from
+  wire [15:0] mode;
+  wire [87:0] skew;
+  wire [7:0]  half_steps;
+  wire [7:0]  high;
+  wire [9:0]  step_len;
+  wire [3:0]  loop;                    // bit 3: the edge timers listen to the placer of pin 2:0 instead of the pads
+  wire [135:0] out_q;                  // words for the host, with the thread they come from
+  reg  [1:0]  out_head, out_tail;
   reg  [2:0]  out_n;
 
   wire [3:0]  running, fault, act_full, act_empty, rx_busy, rx_moves, rx_msb_was, edge_v, edge_level, set_timed, set_stuff, crc_v, crc_bit;
@@ -126,33 +128,44 @@ module tt_um_danieltyukov_protocol_emulator (
   end endgenerate
 
   wire out_pop = reg_read && reg_addr == 5'h04 && out_n != 3'd0;
-  wire [2:0] out_left = out_n - {2'd0, out_pop};
-  integer i;
-  always @(posedge clk or negedge rst)
-    if (!rst) for (i = 0; i < 4; i = i + 1) out_q[i] <= 34'd0;
-    else for (i = 0; i < 4; i = i + 1)
-      if (push_v && out_left == i[2:0]) out_q[i] <= {x_t, push_data};
-      else if (out_pop && i < 3)        out_q[i] <= out_q[i < 3 ? i + 1 : 3];
+  reg  [33:0] out_h;
+  always @(posedge clk) out_h <= {x_t, push_data};
+  vn_store #(.W(34)) u_out (.clk(clk), .rst_n(rst), .we(push_v ? 4'd1 << out_tail : 4'd0), .d({x_t, push_data}), .held(out_h), .q(out_q));
+  wire [33:0] out = out_q[34*out_head+:34];
+
+  // ---- what the host sets. The host port's data register does not change for many clocks after a write.
+  localparam [25:0] TYPICAL = {8'd128, 10'd429, 8'd152};    // the typical corner at 60 MHz, until calibrated
+  wire [25:0] cal;
+  wire [103:0] pin_set;
+  wire is_entry = reg_we && reg_addr[4:2] == 3'b010, is_mail = reg_we && reg_addr[4:2] == 3'b011, is_pin = reg_we && reg_addr[4:3] == 2'b10;
+  assign {high, step_len, half_steps} = cal ^ TYPICAL;
+  vn_store #(.WORDS(1), .W(26)) u_cal   (.clk(clk), .rst_n(rst), .we(reg_we && reg_addr == 5'h05), .d(reg_wdata[25:0] ^ TYPICAL),
+      .held(reg_wdata[25:0] ^ TYPICAL), .q(cal));
+  vn_store #(.WORDS(1), .W(4))  u_loop  (.clk(clk), .rst_n(rst), .we(reg_we && reg_addr == 5'h06), .d(reg_wdata[3:0]), .held(reg_wdata[3:0]), .q(loop));
+  vn_store #(.WORDS(4), .W(9))  u_entry (.clk(clk), .rst_n(rst), .we(is_entry ? 4'd1 << reg_addr[1:0] : 4'd0), .d(reg_wdata[8:0]),
+      .held(reg_wdata[8:0]), .q(entry));
+  vn_store #(.WORDS(1), .W(32)) u_mail  (.clk(clk), .rst_n(rst), .we(is_mail), .d(reg_wdata), .held(reg_wdata), .q(mail));
+  vn_store #(.WORDS(8), .W(13)) u_pin   (.clk(clk), .rst_n(rst), .we(is_pin ? 8'd1 << reg_addr[2:0] : 8'd0),
+      .d({reg_wdata[18:8], reg_wdata[1:0]}), .held({reg_wdata[18:8], reg_wdata[1:0]}), .q(pin_set));
+  generate for (g = 0; g < 8; g = g + 1) begin : g_set
+    assign {skew[11*g+:11], mode[2*g+:2]} = pin_set[13*g+:13];
+  end endgenerate
 
   always @(posedge clk or negedge rst)
     if (!rst) begin
-      entry <= 36'd0; start <= 4'd0; stop <= 4'd0; late <= 4'd0; blur <= 4'd0; lost <= 4'd0; close <= 8'd0; mail_v <= 4'd0;
-      mail <= 32'd0; late_time <= 32'd0; late_who <= 2'd0; mode <= 16'd0; skew <= 88'd0; out_n <= 3'd0;
-      half_steps <= 8'd152; step_len <= 10'd429; high <= 8'd128;        // the typical corner at 60 MHz, until calibrated
-      loop <= 4'd0;
+      start <= 4'd0; stop <= 4'd0; late <= 4'd0; blur <= 4'd0; lost <= 4'd0; close <= 8'd0; mail_v <= 4'd0;
+      late_time <= 32'd0; late_who <= 2'd0; out_n <= 3'd0; out_head <= 2'd0; out_tail <= 2'd0;
     end else begin
       start <= 4'd0;
       stop  <= 4'd0;
-      out_n <= out_left + {2'd0, push_v};
+      out_n    <= out_n - {2'd0, out_pop} + {2'd0, push_v};
+      out_head <= out_head + {1'd0, out_pop};
+      out_tail <= out_tail + {1'd0, push_v};
       if (mail_take) mail_v[x_t] <= 1'b0;
       if (act_late && late == 4'd0) begin late_time <= cursor; late_who <= x_t; end
       if (reg_we) casez (reg_addr)
         5'h01: begin start <= reg_wdata[3:0]; stop <= reg_wdata[7:4]; end
-        5'h05: begin half_steps <= reg_wdata[7:0]; step_len <= reg_wdata[17:8]; high <= reg_wdata[25:18]; end
-        5'h06: loop <= reg_wdata[3:0];
-        5'b010??: entry[9*reg_addr[1:0]+:9] <= reg_wdata[8:0];
-        5'b011??: begin mail <= reg_wdata; mail_v <= 4'd1 << reg_addr[1:0]; end
-        5'b10???: begin mode[2*reg_addr[2:0]+:2] <= reg_wdata[1:0]; skew[11*reg_addr[2:0]+:11] <= reg_wdata[18:8]; end
+        5'b011??: mail_v <= 4'd1 << reg_addr[1:0];
         default: ;
       endcase
       late  <= (late  & ~(reg_we && reg_addr == 5'h02 ? reg_wdata[3:0]   : 4'd0)) | ({3'd0, act_late} << x_t);
@@ -165,7 +178,7 @@ module tt_um_danieltyukov_protocol_emulator (
     5'h00:    reg_rdata = 32'h564e5231;                 // "VNR1"
     5'h01:    reg_rdata = {24'd0, fault, running};
     5'h02:    reg_rdata = {10'd0, late_who, close, lost, blur, late};
-    5'h04:    reg_rdata = out_q[0][31:0];
+    5'h04:    reg_rdata = out[31:0];
     5'h05:    reg_rdata = {6'd0, high, step_len, half_steps};
     5'h06:    reg_rdata = {28'd0, loop};
     5'b10???: reg_rdata = {13'd0, skew[11*reg_addr[2:0]+:11], 6'd0, mode[2*reg_addr[2:0]+:2]};

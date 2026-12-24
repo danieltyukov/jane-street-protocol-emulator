@@ -28,6 +28,16 @@ module vn_step #(parameter integer PS = 220, parameter integer WIDE = 0) (input 
 endmodule
 /* verilator lint_on UNUSEDPARAM */
 
+// In front of a line. The layout tool must leave the cells of a line alone, so it cannot put a buffer on a long wire
+// that ends there. This one ends at a cell it may change.
+module vn_into (input wire a, output wire x);
+`ifdef VN_CMOS5L
+  (* keep *) sg13cmos5l_buf_2 u_buf (.A(a), .X(x));
+`else
+  assign x = a;
+`endif
+endmodule
+
 module vn_mux4 (input wire [3:0] a, input wire [1:0] s, output wire x);
 `ifdef VN_CMOS5L
   (* keep *) sg13cmos5l_mux4_1 u_mux (.A0(a[0]), .A1(a[1]), .A2(a[2]), .A3(a[3]), .S0(s[0]), .S1(s[1]), .X(x));
@@ -79,7 +89,9 @@ module vn_line #(parameter integer PS = 220) (input wire a, input wire [5:0] sel
   wire [63:0] tap;
   wire [15:0] m;
   wire [3:0]  n;
-  vn_taps #(.PS(PS)) u_taps (.a(a), .tap(tap));
+  wire        at_line;
+  vn_into u_into (.a(a), .x(at_line));
+  vn_taps #(.PS(PS)) u_taps (.a(at_line), .tap(tap));
   genvar i;
   generate
     for (i = 0; i < 16; i = i + 1) begin : g_m0
