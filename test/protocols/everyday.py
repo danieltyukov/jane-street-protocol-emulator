@@ -676,5 +676,65 @@ async def sbus(bench):
     return w
 
 
+# -- Linear time code: https://tech.ebu.ch/docs/tech/tech3097.pdf (EBU Tech. 3097), sections 2, 3, 4.5, 5.3 and 6. It has no example
+#    of a whole code word. https://en.wikipedia.org/wiki/Linear_timecode has the same bits, and the rising edge at the start.
+
+def time_codes(w, pin, bit, start):
+    """The code words from the first rising edge on, as time and user bits. Every change is within 2.5 us of its place in a clock
+    period of 500 us, or 0.5 % of any other period, counted from the start of its code word."""
+    edges = [(t / w.units(1), v) for t, v in w.wave[pin] if t / w.units(1) > start]
+    while not edges[0][1]:
+        edges.pop(0)
+    origin, words = edges[0][0], []
+    slack = 0.005 * bit + 2 * w.grid
+    while w.now / w.units(1) > origin + 80.5 * bit:
+        here = [(t - origin, v) for t, v in edges if -slack <= t - origin < 80 * bit - slack]
+        assert abs(here[0][0]) <= slack and here[0][1] == 1, "a picture starts with a rising edge"
+        bits = []
+        for i in range(80):
+            t, _ = here.pop(0)
+            assert abs(t - i * bit) <= slack, "a change at the start of every bit"
+            bits.append(int(bool(here) and here[0][0] < (i + 1) * bit - slack))
+            if bits[-1]:
+                assert abs(here.pop(0)[0] - (i + 0.5) * bit) <= slack, "a change in the middle of a 1"
+        assert not here and bits.count(0) % 2 == 0, "bit 59 makes the number of zeros even"
+        assert bits[64:] == [0, 0] + [1] * 12 + [0, 1], "synchronising word"
+        assert not any(bits[i] for i in (10, 11, 27, 43, 58)), "flags and unassigned bits"
+        digits = [word_of(bits[i:i + n]) for i, n in ((56, 2), (48, 4), (40, 3), (32, 4), (24, 3), (16, 4), (8, 2), (0, 4))]
+        words.append(("{}{}:{}{}:{}{}:{}{}".format(*digits), word_of(sum((bits[i:i + 4] for i in range(4, 64, 8)), []))))
+        origin += 80 * bit
+    return words
+
+
+async def ltc(bench):
+    async def run(first, pictures, user, then=None, real=False):                            # a hundred times faster than real
+        half = 250e-6 if real else 2.5e-6
+        w = await bench.open(program("ltc") if real else program("ltc", HALF=round(half * 60e6 * 256)))
+        await w.store([user])
+        here = w.now / w.units(1)
+        w.send([first])
+        await w.play(1e-3 + 2 * w.latency, until=lambda: len(w.wave[0]) > 3)
+        if then is not None:                                                                # other user bits, within picture 2
+            await w.play(240 * half)
+            await w.store([then])
+            pictures -= 1.5
+        await w.play((pictures * 160 + 4) * half)
+        assert not await w.flags()
+        return w, time_codes(w, 0, 2 * half, here)
+
+    w, got = await run(0x23595923, 3, 0x8421F06E, then=0x18)
+    assert got == [("23:59:59:23", 0x8421F06E), ("23:59:59:24", 0x8421F06E), ("00:00:00:00", 0x18)]
+    if w.grid:                                                                              # enough for the simulated chip
+        return w
+    for first, user, second in ((0x09595924, 1, "10:00:00:00"), (0x00090908, 0, "00:09:09:09"), (0x19092924, 3, "19:09:30:00"),
+                                (0x01295924, 0xFFFFFFFF, "01:30:00:00"), (0x20103019, 0x70000000, "20:10:30:20")):
+        _, got = await run(first, 2, user)
+        assert got[0][0].replace(":", "") == f"{first:08x}" and got[1] == (second, user)
+    _, got = await run(0x10203004, 1, 0x12345678, real=True)
+    assert got == [("10:20:30:04", 0x12345678)]
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
-         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad, "sbus": sbus}
+         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad, "sbus": sbus,
+         "ltc": ltc}
