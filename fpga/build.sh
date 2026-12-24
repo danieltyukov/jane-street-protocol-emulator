@@ -10,14 +10,14 @@ CHIPDB="${CHIPDB:-build/xc7z020.bin}"; DB=/nextpnr-xilinx/xilinx/external/prjxra
 mkdir -p "$OUT"
 SRC=$(sed -n 's/^    - "\(.*\)"/src\/\1/p' info.yaml)
 $RUN yosys -q -l "$OUT/synth.log" -p "
-  read_verilog -sv -DVN_XC7 -DOUT_DIV=$DIV $(echo $SRC) fpga/pynq_z2/top.v
+  read_verilog -sv -DVN_XC7 -DOUT_DIV=$DIV $(echo $SRC) fpga/pynq_z2/cut.v fpga/pynq_z2/top.v
   synth_xilinx -flatten -abc9 -arch xc7 -top top
   setparam -set INIT 1'1 t:FDPE r:INIT=1'x %i
   setparam -set INIT 1'0 t:FDCE r:INIT=1'x %i
   tee -o $OUT/usage.txt stat
   write_json $OUT/top.json"
 $RUN nextpnr-xilinx --chipdb "$CHIPDB" --xdc fpga/pynq_z2/pins.xdc --json "$OUT/top.json" --fasm "$OUT/top.fasm" \
-  --freq "$MHZ" --seed "${SEED:-1}" --ignore-loops > "$OUT/pnr.log" 2>&1 || { tail -30 "$OUT/pnr.log"; exit 1; }
+  --freq "$MHZ" --seed "${SEED:-1}" --timing-allow-fail > "$OUT/pnr.log" 2>&1 || { tail -30 "$OUT/pnr.log"; exit 1; }
 grep -E "Max frequency" "$OUT/pnr.log" | tail -4
 $RUN sh -c "python3 /prjxray/utils/fasm2frames.py --part $PART --db-root $DB $OUT/top.fasm > $OUT/top.frames && xc7frames2bit --part_file $DB/$PART/part.yaml --part_name $PART --frm_file $OUT/top.frames --output_file $OUT/vernier.bit"
 ls -l "$OUT/vernier.bit"

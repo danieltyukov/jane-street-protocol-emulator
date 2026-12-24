@@ -1,18 +1,22 @@
-; SPI controller, most significant bit first. p0 MOSI, p1 SCK, p2 MISO, p3 chip select (low while active).
+; SPI controller, most significant bit first. The chip select is low while active.
 ; Host words: bits 7:0 data, bit 8 last byte of the transfer. Each byte sent returns the byte received.
 .clock 60MHz
 .equ MODE 0                      ; 0 to 3
 .equ RATE 4000000
+.equ MOSI 0                      ; pin numbers
+.equ SCK 1
+.equ MISO 2
+.equ CS 3
 .thread 0
         cfg  period, baud(RATE)
-        cfg  data, 0
-        cfg  clock, 8 | 1 | (MODE >> 1) << 4 | (MODE & 1) << 5
-        cfg  timed, 2 << 4
+        cfg  data, MOSI
+        cfg  clock, 8 | SCK | (MODE >> 1) << 4 | (MODE & 1) << 5
+        cfg  timed, MISO << 4
         sync 32clk
-        pin  0x0b, 0x08 | (MODE >> 1) << 1
+        pin  1 << CS | 1 << SCK | 1 << MOSI, 1 << CS | (MODE >> 1) << SCK
 start:  pop  r0
         sync 32clk
-        pin  0x08, 0x00
+        pin  1 << CS, 0
         adv  100ns
 byte:   and  r2, r0, 0x100
         bothm r0, 8
@@ -23,7 +27,7 @@ byte:   and  r2, r0, 0x100
         sync 32clk
         beq  r0, r0, byte
 stop:   adv  100ns               ; queue the end before waiting for the last samples
-        pin  0x08, 0x08
+        pin  1 << CS, 1 << CS
         adv  200ns
         get  r1
         push r1

@@ -47,7 +47,11 @@ module vn_taps #(parameter integer PS = 220, parameter integer WIDE = 0) (input 
   always @(a) begin f[0] = a; for (k = 1; k < 64; k = k + 1) f[k] <= #(k * PS / 1000.0) a; end
   assign tap = f;
 `else
+`ifdef VN_XC7
+  vn_xc7_cut u_cut (.a(a), .x(t[0]));      // fpga/pynq_z2/cut.v
+`else
   assign t[0] = a;
+`endif
   genvar i;
   generate
     for (i = 0; i < 63; i = i + 1) begin : g_step

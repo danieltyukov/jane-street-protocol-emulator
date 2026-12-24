@@ -5,6 +5,7 @@ A bench offers what the device models need (wave, level, watch, drive, units, in
 (send words to a thread, look at the words that came back). The chip's version is test/chip.py.
 """
 import pathlib
+import re
 import sys
 
 ROOT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "programs").is_dir())
@@ -13,14 +14,14 @@ from vernier.asm import assemble  # noqa: E402
 from vernier.model import World  # noqa: E402
 
 
-def program(name, **settings):
-    """An example program with some of its .equ settings changed."""
+def program(name, clock=60, **settings):
+    """An example program with some of its .equ settings changed, for a chip clock in MHz."""
     path = ROOT / "programs" / f"{name}.s"
     src = path.read_text() if path.exists() else name
     for key, value in settings.items():
         line = next(x for x in src.splitlines() if x.startswith(f".equ {key} "))
         src = src.replace(line, f".equ {key} {value}")
-    return assemble(src)
+    return assemble(re.sub(r"(?m)^\.clock .*$", f".clock {clock}MHz", src))
 
 
 class ModelBench(World):
