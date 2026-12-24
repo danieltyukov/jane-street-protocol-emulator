@@ -106,7 +106,7 @@ class I2cTarget:
         world.watch(self.edge)
 
     def edge(self, w, t, pin, level):
-        s = lambda x: w.units(x) - 2
+        s = lambda x: w.units(x - w.grid) - 2              # the program asks for exactly the least that the bus allows
         if pin == self.sda:
             if w.level(self.scl):
                 if level:
