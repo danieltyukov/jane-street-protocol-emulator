@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The examples of the RP2040's PIO, and things found at home. Each judge follows the public description named above it and sees only the wire."""
+import random
+
 from protocols.bench import program
 
 
@@ -233,4 +235,52 @@ async def diff_manchester(bench):
     return w
 
 
-CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester}
+# -- Clocked input: pio/clocked_input of the pico-examples, https://github.com/raspberrypi/pico-examples/tree/master/pio/clocked_input:
+#    data that is read on the rising edge, like SPI in mode 0. The other side is a master with a clock and a jitter of its own.
+
+class Master:
+    """Drives data (p0), clock (p1) and valid (p7). Data and valid change up to 15 ns after a falling edge of the clock, and every
+    edge of the clock is up to 2 ns off."""
+
+    def __init__(self, w, rate, start, seed=1):
+        self.w, self.period, self.t, self.random = w, 1 / rate, start, random.Random(seed)
+
+    def cycle(self, data, valid=1):
+        """One bit: the clock is low, then high. It ends when the clock falls."""
+        w, t, half = self.w, self.t, self.period / 2
+        for pin, level in ((0, data), (7, valid)):
+            w.drive(pin, level, w.units(t + self.random.uniform(0, 15e-9)))
+        w.drive(1, 1, w.units(t + half + self.random.uniform(-2e-9, 2e-9)))
+        w.drive(1, 0, w.units(t + 2 * half + self.random.uniform(-2e-9, 2e-9)))
+        self.t += self.period
+
+    def word(self, value, bits):
+        for i in reversed(range(bits)):
+            self.cycle(value >> i & 1)
+
+    def noise(self, cycles):
+        """The clock runs on, and what is on the data wire does not count."""
+        for _ in range(cycles):
+            self.cycle(self.random.getrandbits(1), 0)
+
+
+async def clocked_input(bench, rate=3e6, bits=32, seed=1):
+    pick, sent = random.Random(seed), []
+    w = await bench.open(program("clocked_input", RATE=int(rate), WIDTH=bits), modes={p: "in" for p in (0, 1, 7)}, low=[1])
+    for off in (1.0, 1.01, 0.99):
+        m = Master(w, rate * off, w.now / w.units(1) + 2e-6, seed)
+        for gap in (0, 1, 13):
+            burst = [pick.getrandbits(bits) for _ in range(3)] + [1 << bits - 1]
+            for value in burst:
+                m.word(value, bits)                                 # without a pause between them
+            sent += burst
+            if gap:
+                m.noise(gap)
+            m.t += pick.uniform(1e-6, 2e-6)                         # the clock stops for a while
+        await w.play(m.t - w.now / w.units(1) + 20 * w.latency, until=lambda: len(w.words[0]) == len(sent) and w.now / w.units(1) > m.t)
+        assert w.words[0] == sent, [hex(a ^ b) for a, b in zip(w.words[0], sent)]
+    assert not await w.flags()
+    return w
+
+
+CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input}
