@@ -16,7 +16,7 @@ from cocotb.triggers import RisingEdge, Timer
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, decoded, drawn, promises, targets, together, uart  # noqa: E402
+from protocols import buses, decoded, drawn, more, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 from vernier.host import CAL, ENTRY, FLAGS, FIFO, IMEM, LATE, LOOP, MAIL, NOW, RUN  # noqa: E402
 from vernier.isa import CFG  # noqa: E402
@@ -651,6 +651,14 @@ async def usb_mouse(dut):
 @cocotb.test()
 async def ethernet_rx(dut):
     await targets.ethernet_rx(Chip(dut), sizes=(60, 61), rate=10.001e6, jitter=10e-9)
+
+
+if more.CASES:
+    @cocotb.test(skip=not RTL)                                   # these add programs, no new use of the hardware
+    @cocotb.parametrize(case=list(more.CASES))
+    async def another(dut, case):
+        """The protocols of industry.py, chips.py, ports.py and everyday.py."""
+        await more.CASES[case](Chip(dut))
 
 
 @cocotb.test()
