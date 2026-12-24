@@ -375,7 +375,8 @@ async def hdlc(bench, rate=500000):
     heard = [bytes([0x01, 0x73]), bytes([0x03, 0x10, 0, 0, 0, 0, 0xFF, 0x7E, 0xFE]), bytes([0x01, 0x32, 0x55])]
     seal = lambda data, wrong=0: FLAG + hdlc_frame(data, wrong)
     t = say(FLAG + seal(heard[0]) + hdlc_frame(heard[1]).join([FLAG, FLAG]) + "1" * 20, start + w.units(20e-6), 1.005)
-    t = say(seal(heard[2], 0x40) + FLAG + "1" * 9 + seal(heard[2])[:45] + "1" * 12 + seal(heard[2]) + "101" + seal(heard[2]) + FLAG, t, 0.995)
+    cut_off, extra = seal(heard[2])[:45] + "1" * 12, seal(heard[2]) + "101"
+    t = say(seal(heard[2], 0x40) + FLAG + "1" * 9 + cut_off + extra + seal(heard[2]) + FLAG, t, 0.995)
     await w.play(1.3e-3 + 13 * w.latency)
     # what the chip sent
     line = hdlc_line(w, 0, rate, start).split(FLAG)
@@ -390,8 +391,8 @@ async def hdlc(bench, rate=500000):
     whole = lambda data: words(data + fcs(data)) + [1]
     cut = words(heard[2] + fcs(heard[2]))[:4]
     got = w.words[2]
-    assert got == whole(heard[0]) + whole(heard[1]) + words(heard[2] + fcs(heard[2], 0x40)) + [2] + cut + [2] + whole(heard[2])[:-1] + [2] + \
-        whole(heard[2]), "a wrong checksum, an abort, three bits too many"
+    damaged = words(heard[2] + fcs(heard[2], 0x40)) + [2] + cut + [2] + whole(heard[2])[:-1] + [2]
+    assert got == whole(heard[0]) + whole(heard[1]) + damaged + whole(heard[2]), "a wrong checksum, an abort, three bits too many"
     assert not any([await w.flags(i) for i in range(3)])
     return w
 
@@ -534,9 +535,10 @@ class FdNode:
             self.at, self.bits, self.raw, self.stuffed, self.rate, self.end = t, "", [], 0, self.SLOW, None
             if self.rival:
                 bits, switch = fd_frame(*self.rival)
+                fast = switch * self.SLOW + self.turn(self.SLOW, self.FAST)      # where the first whole fast bit begins
                 for i, bit in enumerate(bits + "1"):
-                    w.drive(0, None if bit == "1" else 0, t + 1 + w.units(
-                        i * self.SLOW if i <= switch else switch * self.SLOW + self.turn(self.SLOW, self.FAST) + (i - switch - 1) * self.FAST))
+                    place = i * self.SLOW if i <= switch else fast + (i - switch - 1) * self.FAST
+                    w.drive(0, None if bit == "1" else 0, t + 1 + w.units(place))
             w.later(t + w.units(self.POINT * self.SLOW), self.sample)
         self.edges.append(t)
         if level:
@@ -619,7 +621,8 @@ async def can_fd(bench):
 #    EN 13757 itself is not public; the page is the text of the M-Bus user group from which it was made
 
 MBUS_FIXED = bytes.fromhex("68 13 13 68 08 05 73 78 56 34 12 0a 00 e9 7e 01 00 00 00 35 01 00 00 3c 16")
-MBUS_VARIABLE = bytes.fromhex("68 1f 1f 68 08 02 72 78 56 34 12 24 40 01 07 55 00 00 00 03 13 15 31 00 da 02 3b 13 01 8b 60 04 37 18 02 18 16")
+MBUS_VARIABLE = bytes.fromhex("68 1f 1f 68 08 02 72 78 56 34 12 24 40 01 07 55 00 00 00 "
+                              "03 13 15 31 00 da 02 3b 13 01 8b 60 04 37 18 02 18 16")
 
 
 class Meters:
@@ -946,8 +949,133 @@ async def mil1553(bench):
     return w
 
 
+# -- KNX TP1: EN 50090-5-2 is not public. Bits, pulses and the pins of a transceiver: STKNX data sheet, 5.1,
+#    https://www.st.com/resource/en/datasheet/stknx.pdf. Pauses before a telegram, a character and an acknowledge: KNX standard 03_03_02,
+#    data link layer general, table 1. Control field, repeat flag and acknowledge characters: Siemens TP-UART data sheet, 3.2.3,
+#    https://busware.de/files/tpuart.pdf. Parity and bit order: https://petsymposium.org/2014/papers/Mundt.pdf, 2.2.
+#    Recorded telegram, 1.1.204 to 12/0/0, with its checksum: https://www.dehof.de/eib/pdfs/EMI-FT12-Message-Format.pdf
+
+KNX_RECORDED = bytes.fromhex("bc11cc6000e100809f")
+
+
+def knx_telegram(text):
+    data = bytes.fromhex(text)
+    check = 0xFF
+    for byte in data:
+        check ^= byte
+    return data + bytes([check])
+
+
+class KnxLine:
+    """The bus, a transceiver and the other devices. Every telegram on the bus is taken apart, and whoever loses it has to be silent."""
+
+    def __init__(self, w, bit):
+        self.w, self.bit = w, bit
+        self.answers, self.rivals = [], []                             # for the next telegrams: (byte, wrong parity) or None, who joins in
+        self.telegrams, self.pauses = [], []                           # (bytes, sent by the chip to the end), silence before it in bits
+        self.others, self.bus, self.own = 0, [], []                    # pulses of others now, and where those of all and of the chip begin
+        self.tx = self.level = 0
+        self.begun, self.quiet = None, w.now                           # start of the telegram, end of the last character
+        w.drive(1, 0)
+        w.watch(self.edge)
+
+    def units(self, bits):
+        return self.w.units(bits * self.bit)
+
+    def say(self, start, data, flip=0):
+        for i, byte in enumerate(data):
+            for k, bit in enumerate([0] + [byte >> n & 1 for n in range(8)] + [byte.bit_count() % 2 ^ flip]):
+                if not bit:
+                    self.w.later(start + self.units(13 * i + k), lambda t: self.show(t, 1))
+                    self.w.later(start + self.units(13 * i + k + 0.336), lambda t: self.show(t, -1))
+
+    def edge(self, w, t, pin, level):
+        if pin or level == self.tx:
+            return
+        self.tx, slack = level, 0.002 + 2 * w.grid / self.bit
+        if level:
+            self.own.append(t)
+            if self.begun is None and self.rivals and (rival := self.rivals.pop(0)):
+                self.say(t + self.units(0.05), rival)
+            k = (t - (self.begun or t)) / self.units(1)
+            assert abs(k - round(k)) < slack and round(k) % 13 < 10, "9600 bit/s, 13 bits for a character"
+        else:
+            assert abs((t - self.own[-1]) / self.units(1) - 0.336) < slack, "pulses of 35 us"
+        self.show(t)
+
+    def show(self, t, others=0):
+        self.others += others
+        level = int(self.tx or self.others > 0)
+        if level == self.level:
+            return
+        self.level = level
+        self.w.drive(1, level, t + self.units(0.01))
+        if level:
+            self.bus.append(t)
+            if self.begun is None:
+                self.begun, self.data, self.lost, self.pause = t, b"", False, (t - self.quiet) / self.units(1)
+                self.w.later(t + self.units(10.5), self.character)
+
+    def character(self, t):
+        first = self.begun + self.units(13 * len(self.data))
+        places = [{round((p - first) / self.units(1)) for p in starts} for starts in (self.bus, self.own)]
+        bus, own = ([int(n not in pulses) for n in range(11)] for pulses in places)
+        for a, b in zip(bus, own):
+            assert b or not self.lost, "the chip sends while the bus belongs to another device"
+            self.lost |= a < b
+        byte = sum(bit << n for n, bit in enumerate(bus[1:9]))
+        self.data += bytes([byte])
+        self.quiet = first + self.units(11)
+        if self.pause < 16:                                            # an acknowledge
+            self.begun = None
+            return
+        assert not bus[0] and bus[10] and bus[9] == byte.bit_count() % 2, "start bit, even parity, stop bit"
+        if len(self.data) < 6 or len(self.data) < 8 + (self.data[5] & 15):
+            self.w.later(first + self.units(23.5), self.character)
+            return
+        assert self.pause > (53 if self.data[0] & 0x24 == 0x24 else 50) - 0.05, "the bus was not free for long enough"
+        self.telegrams.append((self.data, not self.lost))
+        self.pauses.append(self.pause)
+        self.begun = None
+        if self.answers and (answer := self.answers.pop(0)):
+            self.say(self.quiet + self.units(15), [answer[0]], answer[1])
+
+
+async def knx(bench):
+    baud = 192000 if bench.grid else 9600                              # the simulated chip runs 20 times as fast
+    w = await bench.open(program("knx", BAUD=baud), modes={1: "in"}, low=[1])
+    line = KnxLine(w, 1 / baud)
+    ack, nack, busy = (0xCC, 0), (0x0C, 0), (0xC0, 0)
+    first = knx_telegram("b011c06001e10081")                           # of higher priority
+    lower = knx_telegram("bc11c06001e10081")                           # differs in the source address
+    again = knx_telegram("9c11cc6000e10080")
+    long = knx_telegram("bc11050a03ef0080" + bytes(range(0x91, 0x9F)).hex())
+    alarm = knx_telegram("b811cc6000e10081")
+    jobs = [(KNX_RECORDED, [first], [ack, nack, ack], [(first, False), (KNX_RECORDED, True), (again, True)], 0x1CC),
+            (alarm, [], [ack], [(alarm, True)], 0x0CC)]
+    if not bench.grid:
+        jobs += [(KNX_RECORDED, [lower], [None, ack], [(lower, False), (KNX_RECORDED, True)], 0x0CC),
+                 (long, [], [ack], [(long, True)], 0x0CC),
+                 (KNX_RECORDED, [], [busy] * 4, [(KNX_RECORDED, True)] + [(again, True)] * 3, 0x3C0),
+                 (KNX_RECORDED, [], [None, (0xCC, 1), nack], [(KNX_RECORDED, True)] + [(again, True)] * 3, 0x301)]
+    for telegram, line.rivals, line.answers, wanted, result in jobs:
+        line.telegrams, line.pauses, before = [], [], len(w.words[0])
+        w.send([len(telegram) - 1, *big(telegram[:-1])])
+        await w.play((330 * len(wanted) + 200) / baud + 9 * w.latency, until=lambda: len(w.words[0]) > before)
+        assert line.telegrams == wanted and w.words[0][before:] == [result], f"{result:x}"
+        assert all(p < 70 for p in line.pauses[1:]), "the next attempt comes soon, also when it waited in vain for an acknowledge"
+    if not bench.grid:
+        w.send([8, *big(alarm[:-1])])
+        line.telegrams, line.answers = [], [None, ack]
+        line.say(w.now + w.units(40 / baud), first)                    # the bus is taken while the chip still waits for it
+        await w.play(600 / baud + 9 * w.latency, until=lambda: len(w.words[0]) > len(jobs))
+        assert line.telegrams == [(first, False), (alarm, True)] and w.words[0][-1] == 0xCC
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
          "hdlc": hdlc, "van": van, "can_fd": can_fd,
-         "mbus_meter": mbus_meter, "mbus": mbus, "mil1553": mil1553}
+         "mbus_meter": mbus_meter, "mbus": mbus, "mil1553": mil1553, "knx": knx}
