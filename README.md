@@ -1,42 +1,43 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Reprogrammable protocol emulator ASIC
 
-- [Read the documentation for project](docs/info.md)
+An entry in progress for the Jane Street
+[protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/):
+an open-source chip that runs hardware protocols from firmware, so that new protocols can be added
+after fabrication. It targets IHP's 130 nm CMOS5L process through Tiny Tapeout.
 
-## What is Tiny Tapeout?
+Status: scaffold only. The top module still contains the Tiny Tapeout template's placeholder logic.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## Constraints
 
-To learn more and get started, visit https://tinytapeout.com.
+| Item | Value |
+| --- | --- |
+| Deadline | 18 January 2027, 23:59 AoE (19 January 2027, 12:59 in Amsterdam) |
+| Area | 8x4 tiles, about 1.0 mm2 nominal, roughly 1K logic cells per tile |
+| Pins | 8 inputs, 8 outputs, 8 bidirectional, plus clock and reset |
+| Clock | No target. 60 MHz from the demo board is confirmed to work |
+| Output rate | About 66 MHz maximum, estimated by Tiny Tapeout and not yet measured |
+| Supply | 1.2 V only, no analog pads |
+| Protocols | UART, SPI and I2C first. Low-speed USB and 10 Mbit Ethernet are stretch goals |
 
-## Set up your Verilog project
+## Submission checklist
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+- [ ] RTL and tests
+- [ ] Passing GDS and precheck from the Tiny Tapeout flow
+- [ ] Architecture and instruction set documentation
+- [ ] Assembler or toolchain, with example programs for each supported protocol
+- [ ] Write-up of the verification approach
+- [ ] Repository made public
+- [ ] Link sent through the final submission form on the competition page
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+## Layout
 
-## Enable GitHub actions to build the results page
+- `src/`: RTL and the LibreLane configuration
+- `test/`: cocotb testbench, see [test/README.md](test/README.md)
+- `docs/info.md`: Tiny Tapeout datasheet page
+- `info.yaml`: tile size, top module, source list and pinout
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+## License
 
-## Resources
-
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Apache-2.0, see [LICENSE](LICENSE).

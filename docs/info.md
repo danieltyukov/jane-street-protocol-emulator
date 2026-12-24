@@ -9,12 +9,13 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
+The design is not written yet. The top module currently holds the placeholder logic of the Tiny Tapeout template:
+`uo_out = ui_in + uio_in`, with all bidirectional pins set as inputs.
 
 ## How to test
 
-Explain how to use your project
+Run the cocotb test with `make` in the `test` folder.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+None.
