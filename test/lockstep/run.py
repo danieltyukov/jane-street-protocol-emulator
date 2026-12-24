@@ -28,6 +28,7 @@ from vernier.model import World  # noqa: E402
 
 
 NEAR = 13                                     # 32 clocks instead of 35 ms
+RESTARTED = 1 << 20                           # seeds from here on: all threads start again in the middle of a receive
 
 
 def thread_source(rng, tid, length, shared):
@@ -166,12 +167,19 @@ def thread_source(rng, tid, length, shared):
     return L + ["halt", f"sub{tid}: add r5, r5, r6", "jr r6"]
 
 
-def stimulus(rng, cycles):
+def restarted_source(rng, tid):
+    """A thread that is nearly always receiving with clock recovery, and whose first instruction asks for T. Started again in the
+    middle of a receive, it shows whether a correction from before the start still arrives."""
+    return [f".thread {tid}", "get r1", f"cfg period, {rng.randrange(1024, 6000)}", f"cfg timed, {tid | 8 | tid << 4}", "cfg code, 0",
+            f"cfg follow, {rng.randrange(1, 4)}", "sync 32clk", f"again{tid}:", "recv 32", "get r2", f"beq r0, r0, again{tid}"]
+
+
+def stimulus(rng, cycles, busy=False):
     out = []
-    quiet = rng.choice([0, 0, 0x0F, 0xF0])          # pins that nothing outside touches, so that a thread hears itself
+    quiet = 0 if busy else rng.choice([0, 0, 0x0F, 0xF0])     # pins that nothing outside touches, so that a thread hears itself
     for p in (x for x in range(8) if not quiet >> x & 1):
         t, v = rng.randrange(6000, 20000), 1
-        gap = rng.choice([1500, 4000, 20000, 200000])
+        gap = 1500 if busy else rng.choice([1500, 4000, 20000, 200000])
         while t < cycles * 256:
             v ^= 1
             out.append((t, p, v))
@@ -184,6 +192,8 @@ def compare(seed, cycles, exe, keep, detailed=None):
     who = rng.choice([1, 15, 15, rng.randrange(1, 16)])
     shared = rng.choice([None, None, None, rng.randrange(8)])
     src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 90), shared)) for t in range(4) if who >> t & 1)
+    if seed >= RESTARTED:
+        who, src = 15, "\n".join("\n".join(restarted_source(rng, t)) for t in range(4))
     prog = assemble(src)
     for name, at in prog.symbols.items():
         if name.startswith("sub") and rng.random() < 0.3:     # end with an operation code that does not exist
@@ -196,7 +206,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
         (d / "prog.hex").write_text("\n".join(f"{w:08x}" for w in words))
         data = [rng.getrandbits(32) for _ in range(256)]
         (d / "data.hex").write_text("\n".join(f"{w:08x}" for w in data))
-        (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles)))
+        (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles, seed >= RESTARTED)))
         apart = random.Random(f"skew {seed}")                     # every other program runs with skewed pins
         skew = [apart.choice([apart.randrange(-1024, 1024), apart.randrange(-1024, 1024), -1024, 1023]) if seed % 2 else 0 for _ in range(8)]
         entry = sum(pc << 9 * t for t, pc in prog.entry.items())
@@ -208,6 +218,8 @@ def compare(seed, cycles, exe, keep, detailed=None):
         if seed % 3:
             t_stop, t_start = again.randrange(200, cycles * 2 // 3), again.randrange(200, cycles * 2 // 3)
             stops, starts = again.randrange(16), again.randrange(1, 16) & who
+        if seed >= RESTARTED:
+            stops, t_start, starts = 0, again.randrange(400, cycles - 200), 15
         for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
             if sim:
                 r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",

@@ -50,6 +50,7 @@ web:
 SEEDS ?= 24
 lockstep:
 	$(PY) test/lockstep/run.py --seeds $(SEEDS) --cycles 3000 --jobs 4
+	$(PY) test/lockstep/run.py --first 1048576 --seeds 20 --cycles 3000 --jobs 4
 	./test/lockstep/broken.sh
 
 # Every one-token fault that rules can make, against all tests: a day of processor time. FAULTS="--only 1-50" for some.

@@ -18,6 +18,7 @@ when it should: the broken versions below are part of the test suite.
 | Are the latches safe? | Proof that the latch storage equals a register file, for any writes and any clock | `test/formal` |
 | Does the mapped netlist still work? | The same chip tests on the gates | `make test-gl` |
 | Does it still work with the delays of the finished layout? | Chip tests on the routed netlist with the extracted delay of every cell and wire, at three corners | `make test-routed` |
+| Would the tests notice a mistake? | The design is broken by rule in 2,190 places, one at a time, and each fault has to make a test fail | [`test/faults`](../test/faults/README.md) |
 | Does it work outside a simulator? | The same RTL on an FPGA, talking to a chip we did not make | [`fpga/`](../fpga/README.md) |
 
 ## Random programs
@@ -64,10 +65,23 @@ Since then there is a second description of what the bit engine puts on the line
 the first: it writes a word down as a list of bits, inserts the stuffed ones, and only then draws the levels. The old model
 fails 27 of its 300 tests.
 
+## Faults planted by rule
+
+The 25 small mistakes above were thought up by the author of the tests, who tends to think of what the tests can do. So a second
+set is made by rule: every operator, constant, bit index, condition and assignment in the design is changed in turn, one at a time,
+2,190 faults in all. 42 do not compile. Of the other 2,148, 1,848 make a test fail and 300 do not.
+
+The faults that nothing noticed at first were looked at one by one. The 300 that are left change nothing that a program or the host could
+see, mostly because a register is set again before anyone looks at it. The others showed 19 holes in the tests, which are closed now. The
+chip was right each time, but no test would have said so if it had not been. For example, a program that polls memory for 0.2 s without
+waiting has its time so far behind that it looks like the future. One flip-flop per thread remembers that it has passed, and without that
+flip-flop all tests still passed. [The list](../test/faults/README.md) has every hole with the test that closes it, and the reason for each
+of the 300.
+
 ## With the delays of the finished layout
 
 The routed netlist is simulated with the delay of every cell and wire, extracted at the fast, typical and slow corner. The delay lines
-are then 63 real cells per line, no longer a model. All 76 chip tests that can run on a netlist pass at all three corners. The
+are then 63 real cells per line, no longer a model. All 90 chip tests that can run on a netlist pass at all three corners. The
 other 20 jump ahead in time by setting the clock counter, and need the RTL.
 
 Five tests failed at first. Two of them showed a limit at the fast corner that no document mentioned ([below](#what-the-tests-found)).
@@ -103,7 +117,7 @@ The unit benches have 17 broken versions of their own, listed in `test/unit/run.
 ## Judges we did not write
 
 A transmitter and a receiver by the same author can share a misunderstanding. So the receiver of this project is never
-the judge of its transmitter. 57 test signals go to the decoders of the
+the judge of its transmitter. 65 test signals go to the decoders of the
 sigrok project, which were written for logic analysers and know nothing of this chip, and their readings are compared
 word for word: `ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process` has to come out of the SD
 card program's wire. Where the protocol is a conversation, a model of the other device answers and checks the rules

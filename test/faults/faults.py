@@ -187,7 +187,7 @@ def check(fault, chip):
                 for folder in ("tools", "programs"):                      # the tests look for these above themselves
                     (pathlib.Path(d) / folder).symlink_to(ROOT / folder)
             # quick ones first, whichever kind they are
-            for step in ((1, 4), (5, 20), (QUICK, 1800), (25, 200), ("", 10800)):
+            for step in ((1, 4), (5, 20), (1 << 20, 12), (QUICK, 1800), (25, 200), ("", 10800)):
                 if isinstance(step[0], int):
                     first, seeds = step
                     r = run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first), "--seeds",

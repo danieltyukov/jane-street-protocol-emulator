@@ -6,7 +6,7 @@ because each of them cost at least one failed layout.
 
 | The finished layout | |
 |---|---|
-| Cells | 47,558, of them 6,871 flip-flops and latches; two memories |
+| Cells | 47,558, of them 6,871 flip-flops and latches and 196 antenna diodes; two memories |
 | Area used | 72 % |
 | Wire | 2.18 m, 345,654 vias, no design rule errors |
 | Setup, 1.08 V and 125 C | met at 60 MHz, with 1.55 ns to spare into flip-flops and 1.09 ns into latches under the [stricter constraints](#two-sets-of-constraints) |
