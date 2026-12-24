@@ -1,0 +1,28 @@
+# The storage made of latches is the same as one made of flip-flops, for any sequence of writes and any clock.
+[tasks]
+prove
+broken
+
+[options]
+multiclock on
+prove: mode prove
+prove: depth 12
+broken: mode bmc
+broken: depth 24
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -DVN_CMOS5L vn_store.v
+prove: read -formal store_check.v
+broken: read -formal -DFORMAL_CLAIMS store_check.v
+hierarchy -top store_check
+proc
+flatten
+prove: connect -set on \dut.g_word[2].u_gate.on,\dut.g_word[1].u_gate.on,\dut.g_word[0].u_gate.on
+prep -top store_check
+
+[files]
+../../src/vn_store.v
+store_check.v
