@@ -62,4 +62,49 @@ async def apa102(bench):
     return w
 
 
-CASES = {"apa102": apa102}
+# -- Pulse width modulation: section 3.6.8 of the RP2040 data sheet, https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf,
+#    and pio/pwm of the pico-examples: pulses at regular intervals, high for a fraction of the time that the host chooses
+
+def rises(w, pin, start=0.0):
+    """Every high part that begins after `start`, in seconds: when it began, how long it was, and how long until the next one."""
+    wave = [(t / w.units(1), v) for t, v in w.wave[pin][1:] if t / w.units(1) > start]
+    while wave and not wave[0][1]:
+        wave.pop(0)
+    return [(a[0], b[0] - a[0], c[0] - a[0]) for a, b, c in zip(wave[::2], wave[1::2], wave[2::2])]
+
+
+async def pwm(bench):
+    w = await bench.open(program("pwm"))
+    unit, clock = 1 / w.units(1), 1 / 60e6
+    # Periods and widths in clocks. p0: thirds, which no whole number of clocks can give. p1: a period between two clocks as well,
+    # and the shortest one. p2: a pulse and a gap of a clock and a half. p3: on, off and on again
+    sets = [[(100, 100 / 3), (83.7, 27.9), (400, 1.5), (60, 60)],
+            [(100, 200 / 3), (91.3, 27.9), (400, 398.5), (60, 0)],
+            [(75.25, 0.6 * 75.25), (54, 30.5), (200, 12.34), (60, 60)]]
+    begin = []
+    for k, pairs in enumerate(sets):
+        await w.store([round(256 * p) for p, _ in pairs] + [round(256 * h) for _, h in pairs], 16 - k % 2 * 8)
+        await w.store([16 - k % 2 * 8])
+        begin.append(w.now * unit)
+        await w.play(50e-6)
+    begin.append(w.now * unit)
+    for pin in range(3):
+        pairs, turn = [(p * clock, h * clock) for p, h in (s[pin] for s in sets)], 0
+        near = lambda high, period: abs(high - pairs[turn][1]) < 2 * w.grid + unit and abs(period - pairs[turn][0]) < 2 * w.grid + unit
+        for _, high, period in rises(w, pin, begin[0]):
+            while not near(high, period):
+                turn += 1                                            # from one set to the next, and nothing in between
+                assert turn < 3, f"p{pin}: {high * 1e9:.2f} ns of {period * 1e9:.2f} ns is not what the host asked for"
+        for k, (p, h) in enumerate(pairs):                           # the duty cycle over many periods, once the change is over
+            some = [x for x in rises(w, pin, begin[k] + 20e-6) if x[0] + x[2] < begin[k + 1]]
+            duty = sum(x[1] for x in some) / sum(x[2] for x in some)
+            assert len(some) >= 3 and abs(duty - h / p) < (w.grid + unit) / p, f"p{pin}: duty cycle {duty:.5f}, not {h / p:.5f}"
+    settled = begin[0] + 15e-6
+    edges = [(t * unit, v) for t, v in w.wave[3] if t * unit > settled]
+    assert w.level(3, w.units(settled)) == 1 and [v for _, v in edges] == [0, 1], "on, off and on again, and no gap in between"
+    assert all(b < t < b + 5e-6 for b, (t, _) in zip(begin[1:], edges))
+    assert not await w.flags(), await w.flags()
+    return w
+
+
+CASES = {"apa102": apa102, "pwm": pwm}
