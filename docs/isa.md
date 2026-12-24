@@ -19,7 +19,7 @@ along that has fallen more than 2^30 (70 ms) behind: it becomes the present minu
 then in the past, older edges are gone, `sync` opens a new lead, and an action without one is late and says so.
 
 **A start** gives a thread its address and nothing else. Registers, settings, checksum and T stay as they are, bits and edges
-half done are forgotten, and T counts as passed until the program sets it, usually with `sync`. `Host.load` clears registers and
+half done and a `signal` that nobody waited for are forgotten, and T counts as passed until the program sets it, usually with `sync`. `Host.load` clears registers and
 settings, so that a program does not depend on what ran before it.
 
 ## What a source file looks like

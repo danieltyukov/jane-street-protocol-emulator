@@ -36,6 +36,14 @@ def test_action_without_a_time():
     run(promises.action_without_a_time)
 
 
+def test_action_far_ahead():
+    run(promises.action_far_ahead, 0.1)
+
+
+def test_event_before_a_start():
+    run(promises.event_before_a_start)
+
+
 @pytest.mark.parametrize("baud", [9600, 115200, 921600, 3000000])
 def test_uart_transmit(baud):
     run(uart.transmit, baud)

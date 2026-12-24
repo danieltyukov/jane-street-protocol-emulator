@@ -160,6 +160,16 @@ async def action_without_a_time(dut):
     await promises.action_without_a_time(Chip(dut))
 
 
+@cocotb.test(skip=not RTL)
+async def action_far_ahead(dut):
+    await promises.action_far_ahead(Chip(dut), 0.1)
+
+
+@cocotb.test()
+async def event_before_a_start(dut):
+    await promises.event_before_a_start(Chip(dut))
+
+
 @cocotb.test()
 @cocotb.parametrize(baud=[1000000, 3000000])
 async def uart_transmit(dut, baud):

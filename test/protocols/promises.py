@@ -138,6 +138,35 @@ async def action_after_a_pause(bench, seconds, first):
         assert await w.flags() == {"late"}
 
 
+async def action_far_ahead(bench, seconds):
+    """An action waits for its time however far ahead it is, up to half the range of T."""
+    w = await bench.open(assemble(f"""
+        sync 100clk
+        pin  1, 0
+        li   r0, {round(seconds * 1000)}
+next:   adv  1ms
+        sub  r0, r0, 1
+        bne  r0, 0, next
+        pin  1, 1
+        halt"""))
+    await w.play(40e-6)
+    assert w.level(0) == 0, "the action a long way ahead happened at once"
+    await w.pause(seconds - 60e-6)
+    assert w.level(0) == 0, "the action happened too early"
+    await w.play(60e-6, until=lambda: w.level(0))
+    assert w.level(0) == 1 and not await w.flags()
+
+
+async def event_before_a_start(bench):
+    """A thread that starts has no event of its past: `await` waits for a new one."""
+    w = await bench.open(assemble(".thread 0\n sync 300clk\n wait 0\n signal 2\n halt\n .thread 1\n halt"))
+    await w.play(12e-6)
+    assert not await w.flags()
+    await w.again(1, assemble(".thread 1\n await\n push r0\n halt"))
+    await w.play(20e-6)
+    assert not w.words[1], "a signal from before the start was still there"
+
+
 async def action_without_a_time(bench):
     """Until a program sets T, T counts as passed: an action happens at once, with the flag, wherever T was left."""
     w = await bench.open(assemble("""
