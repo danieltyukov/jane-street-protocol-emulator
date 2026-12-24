@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reference model of docs/isa.md, and the simulator protocols are developed on.
 
-Time is in 1/256 clock throughout. Pins are ideal: an edge is at the pin exactly when the program asked for it.
-Outside devices attach with World.watch() and drive pins with World.drive().
+The model keeps the chip's schedule to the clock: a thread steps when clock % 4 is its number, and queues fill and
+drain when the hardware's do. Pins are ideal: an edge is at the pin exactly when it was asked for. Time is in
+1/256 clock. Outside devices attach with World.watch() and drive pins with World.drive().
 """
 import heapq
 from collections import deque
@@ -10,28 +11,35 @@ from collections import deque
 from . import isa
 from .isa import M32, UNITS, before, signed
 
-LEAD = 8 * UNITS       # an action must be queued this long before its time
-SEEN = 6 * UNITS       # an input edge can be used by a program this long after it happened
-EVENTS = 8             # actions a thread can have waiting
-EDGES = 8              # edges a thread can have waiting
+LEAD = 10        # clocks an action must be queued ahead of its time
+SEEN = 5         # clocks from an input edge, rounded up to a clock, until a program can use it
+AHEAD = 9        # clocks before its time an action leaves the thread's queue
+PLACE = 3        # clocks from a pin's queue to the edge
+DEPTH = 4        # entries in every queue
+MUTE = 7         # clocks after `cfg timed` in which edges are ignored
+
+# Order of what happens in one clock. Everything before STEP is what the slot of this clock can see.
+PINS, TIMER, SAMPLE, PULL, TICK, STEP, LOAD = range(7)
+
+
+def ceil_clock(t):
+    return -(-t // UNITS)
 
 
 class Thread:
     def __init__(self, tid):
         self.id, self.pc, self.r, self.T = tid, 0, [0] * 8, 0
-        self.past = True          # T lies behind the present; stays set until T is written
+        self.past = True                          # T lies behind the present; stays set until T is written
         self.cfg = [0] * 32
-        self.running = False
-        self.flags = set()
-        self.late_time = None
-        self.queue = deque()      # times of actions not yet at the pins
-        self.edges = deque()      # (time, level)
-        self.samples = []         # sample times still to be taken
-        self.rx, self.rx_n, self.rx_ready = 0, 0, 0
-        self.level, self.run, self.last = 1, 0, 1     # line coding state
-        self.rx_run, self.rx_last = 0, 1
-        self.event = False
-        self.retired = 0
+        self.running, self.event, self.flags, self.late_time = False, False, set(), None
+        self.actions, self.second = deque(), False       # entries (time, mask, value, two, bit); first half is out
+        self.edges = deque()                             # (time, level)
+        self.n, self.run, self.last, self.level = 0, 0, 1, 1                      # sending
+        self.next, self.todo, self.got, self.data, self.moves = 0, 0, 0, 0, False    # sampling
+        self.rx_run, self.rx_last, self.rx_line, self.plan = 0, 1, 1, 0
+        self.drained, self.muted, self.popped, self.started = 0, -1, -1, -1       # clocks
+        self.seen_edge = (-1, 0, 1)                      # last edge of its timer: (clock, time, level)
+        self.was = (-1, 0, 0)                            # sampler before the latest change: (clock, next, todo)
 
     @property
     def T(self):
@@ -41,34 +49,68 @@ class Thread:
     def T(self, value):
         self._T, self.past = value & M32, False
 
+    def sampler(self, clock, next=None, todo=None):
+        """Changes the sampler as of this clock, keeping what it was in the clock before."""
+        if self.was[0] != clock:
+            self.was = (clock, self.next, self.todo)
+        self.next = self.next if next is None else next & M32
+        self.todo = self.todo if todo is None else todo
+
+    def drain(self, clock):
+        """Edges that T has moved past leave the queue, one in every clock before this one."""
+        for _ in range(min(clock - self.drained, DEPTH)):
+            if self.stale():
+                self.edges.popleft()
+        self.drained = max(clock, self.drained)
+
+    def stale(self):
+        return bool(self.edges) and before(self.edges[0][0], self.T - isa.EARLY & M32)
+
 
 class World:
-    def __init__(self, program, clock=None):
+    def __init__(self, program, clock=None, replay=None, start=-4):
+        """replay: input side recorded from the hardware, as {"edges": [(clock, thread, time, level)],
+        "pins": [(clock, levels)]}, clocks being those at which a program can first use them.
+        start: the clock in which the host's start pulse is active."""
         self.imem = list(program.words) + [0] * (isa.IMEM_WORDS - len(program.words))
         self.dmem = [0] * isa.DMEM_WORDS
         self.clock = clock or program.clock
         self.now, self._heap, self._seq = 0, [], 0
         self.threads = [Thread(i) for i in range(4)]
-        self.to_host, self.from_host = deque(), deque()
+        self.mail = [deque() for _ in range(4)]
+        self.from_host, self.to_host = self.mail[0], deque()
         self.mode = ["pp"] * 8                         # pp, od or in
+        self.skew = [0] * 8
         self.out = [1] * 8                             # what the chip drives
         self.ext = [None] * 8                          # what an outside device drives: 0, 1 or None
         self.pull = [1] * 8
         self.wave = [[(0, 1)] for _ in range(8)]       # every level change of every pin
-        self.actions = []                              # (time, thread, mask, value)
+        self.pin_queue = [deque() for _ in range(8)]   # (clock to leave, fraction, value)
+        self.slips = [[] for _ in range(8)]            # clocks in which an edge left later than asked
         self.watchers = []
+        self.trace = None                              # list of finished instructions, if set to []
+        self._next_tick = None
+        self.replay = replay
+        if replay:
+            for clock_, tid, when, level in replay["edges"]:
+                self.at(clock_ * UNITS, self._timer, self.threads[tid], when, level, phase=TIMER)
         for tid, pc in program.entry.items():
             t = self.threads[tid]
             t.pc, t.running = pc, True
-            self.at(tid * UNITS, self._step, t)
+            fetch = start + 1 + (tid - start) % 4             # the first fetch slot after the pulse
+            self.at((fetch + 3) * UNITS, self._step, t, phase=STEP)
 
     # -- time
     def units(self, seconds):
         return int(round(seconds * self.clock * UNITS))
 
-    def at(self, time, fn, *args):
+    @property
+    def cycle(self):
+        return self.now // UNITS
+
+    def at(self, time, fn, *args, phase=PINS):
         self._seq += 1
-        heapq.heappush(self._heap, (time, self._seq, fn, args))
+        heapq.heappush(self._heap, (time, phase, self._seq, fn, args))
 
     def run(self, seconds=None, until=None):
         end = self.now + self.units(seconds) if seconds is not None else None
@@ -76,7 +118,7 @@ class World:
             if end is not None and self._heap[0][0] > end:
                 self.now = end
                 return
-            self.now, _, fn, args = heapq.heappop(self._heap)
+            self.now, _, _, fn, args = heapq.heappop(self._heap)
             fn(*args)
 
     # -- pins
@@ -88,6 +130,17 @@ class World:
             if t <= time:
                 return v
         return w[0][1]
+
+    def _pins_at(self, clock):
+        """All pins as sampled by the given clock edge."""
+        if self.replay:
+            v = 255
+            for c, levels in self.replay["pins"]:
+                if c - SEEN > clock:
+                    break
+                v = levels
+            return v
+        return sum(self.level(p, clock * UNITS) << p for p in range(8))
 
     def watch(self, fn):
         """fn(world, time, pin, level) is called on every level change."""
@@ -105,166 +158,232 @@ class World:
         ours = {"pp": self.out[pin], "od": None if self.out[pin] else 0, "in": None}[self.mode[pin]]
         both = [x for x in (ours, self.ext[pin]) if x is not None]
         new = min(both) if both else self.pull[pin]
-        if new != self.wave[pin][-1][1]:
-            self.wave[pin].append((self.now, new))
+        if new == self.wave[pin][-1][1]:
+            return
+        self.wave[pin].append((self.now, new))
+        if not self.replay:
             for t in self.threads:
-                if t.running and t.cfg[3] & 15 == 8 | pin:
-                    if len(t.edges) >= EDGES:
-                        t.flags.add("lost")
-                    else:
-                        t.edges.append((self.now, new))
-            for fn in self.watchers:
-                fn(self, self.now, pin, new)
+                if t.cfg[3] & 7 == pin:
+                    self._see(t, pin, self.now, new)
+        for fn in self.watchers:
+            fn(self, self.now, pin, new)
 
-    # -- actions
-    def _entry(self, t, base, acts):
-        """One queue entry holds up to two actions, and is free again after the last."""
-        for i, (off, mask, value) in enumerate(acts):
-            self._act(t, mask, value, base + off & M32, last=i == len(acts) - 1)
+    def _see(self, t, pin, when, level):
+        self.at((ceil_clock(when) + SEEN) * UNITS, self._timer, t, when & M32, level, pin, phase=TIMER)
 
-    def _act(self, t, mask, value, time32, last=True):
-        """Queue a pin action. Times are 32 bits on the chip and unbounded here."""
-        time = self.now + signed(time32 - self.now)
-        if time < self.now + LEAD:
+    # -- actions: thread queue, then pin queues, then the edge
+    def _wake(self, clock):
+        if self._next_tick is None or clock < self._next_tick:
+            self._next_tick = clock
+            self.at(clock * UNITS, self._tick, phase=TICK)
+
+    def _depth(self, t):
+        """Entries in the thread's queue at the start of this clock."""
+        return len(t.actions) + (t.popped == self.cycle)
+
+    def _head(self, t):
+        """Time, mask and value of the action a thread has to deliver next."""
+        time, mask, value, two, bit = t.actions[0]
+        if not t.second:
+            return time, mask, value
+        data, sck, code = t.cfg[1], t.cfg[2], t.cfg[4] & 7
+        dm, cm = 1 << (data & 7), 1 << (data >> 4 & 7) if data >> 7 & 1 else 0
+        km = 1 << (sck & 7) if sck >> 3 & 1 else 0
+        off = (t.cfg[6] if bit else t.cfg[5]) if code == 3 else t.cfg[0] // 2
+        mask = km | (dm | cm if code in (2, 3) else 0)
+        value = (dm if code == 2 and bit else cm) | (0 if (sck >> 4 ^ sck >> 5) & 1 else km)
+        return time + off & M32, mask, value
+
+    def _tick(self):
+        """One clock of the way to the pins."""
+        if self.cycle != self._next_tick:
+            return                                  # an earlier one took its place
+        c, busy = self.cycle, sum(1 << p for p in range(8) if len(self.pin_queue[p]) >= DEPTH)
+        for p in range(8):
+            q = self.pin_queue[p]
+            if q and signed(q[0][0] - c, 24) <= 0:
+                when, frac, v = q.popleft()
+                if when != c & 0xFFFFFF:
+                    self.slips[p].append(c)
+                self.at((c + PLACE) * UNITS + frac, self._apply, p, v)
+        later = []
+        for t in self.threads:
+            if not t.actions:
+                continue
+            time, mask, value = self._head(t)
+            wait = signed((time >> 8) - c, 24)
+            if wait > AHEAD:
+                later.append(c + wait - AHEAD)
+                continue
+            if not mask & busy:
+                for p in range(8):
+                    if mask >> p & 1:
+                        s = time + self.skew[p] & M32
+                        self.pin_queue[p].append(((s >> 8) - PLACE & 0xFFFFFF, s & 255, value >> p & 1))
+                if t.actions[0][3] and not t.second:
+                    t.second = True
+                else:
+                    t.actions.popleft()
+                    t.second, t.popped = False, c
+            busy |= mask
+            later.append(c + 1)
+        if any(self.pin_queue):
+            later.append(c + 1)
+        self._next_tick = None
+        if later:
+            self._wake(max(min(later), c + 1))
+
+    def _apply(self, pin, value):
+        self.out[pin] = value
+        self._settle(pin)
+
+    def _push_action(self, t, mask, value, two=False, bit=0):
+        time, soonest = t.T, (self.cycle + LEAD) * UNITS & M32
+        if before(time, soonest):
+            if "late" not in t.flags:
+                t.late_time = time
             t.flags.add("late")
-            if t.late_time is None:
-                t.late_time = time32
-            time = self.now + LEAD
-        if last:
-            t.queue.append(time)
-        self.at(time, self._apply, t, mask, value, last)
+            time = soonest
+        t.actions.append((time, mask, value & mask, two, bit))
+        self._wake(self.cycle + 1)
 
-    def _apply(self, t, mask, value, last):
-        if last:
-            t.queue.popleft()
-        self.actions.append((self.now, t.id, mask, value & mask))
-        for p in range(8):
-            if mask >> p & 1:
-                self.out[p] = value >> p & 1
-        for p in range(8):
-            if mask >> p & 1:
-                self._settle(p)
+    # -- receive side
+    def _timer(self, t, when, level, pin=None):
+        """The thread's edge timer reports an edge. This runs when programs can first see it."""
+        if pin is not None and pin != t.cfg[3] & 7:
+            return
+        t.seen_edge = (self.cycle, when, level)
+        if self.cycle <= t.muted:
+            return
+        if t.cfg[3] >> 3 & 1 and t.running:
+            t.drain(self.cycle)
+            if len(t.edges) >= DEPTH:
+                t.flags.add("lost")
+            else:
+                t.edges.append((when, level))
+        follow, c = t.cfg[11] & 7, t.cfg[3]
+        _, nxt, todo = t.was if t.was[0] == self.cycle else (0, t.next, t.todo)
+        if follow and todo and c & 7 == c >> 4 & 7:
+            half, quarter, man = t.cfg[0] // 2, t.cfg[0] // 4, t.cfg[4] & 7 == 2
+            d = signed(when - nxt)
+            if d >= 0:
+                err = d - (quarter if man else half)
+            elif not man:
+                err = d + half
+            else:
+                err = d + half + quarter if d < -half else d + quarter
+            self.at(self.now + UNITS, self._pull, t, err >> (follow - 1), phase=PULL)
+
+    def _pull(self, t, by):
+        if t.started != self.cycle:                      # a new start in the same clock wins
+            t.sampler(self.cycle, next=t.next + by)
+            if t.todo:
+                self._plan(t, self.cycle + 1)
+
+    def _mid(self, t):
+        code, period = t.cfg[4] & 7, t.cfg[0]
+        return {2: period // 2 + period // 4, 3: (t.cfg[5] + t.cfg[6]) // 2}.get(code, period // 2)
+
+    def _plan(self, t, earliest):
+        t.plan += 1
+        due = self.now + signed(t.next - self.now)
+        self.at(max(ceil_clock(due) + SEEN, earliest) * UNITS, self._sample, t, t.plan, phase=SAMPLE)
+
+    def _sample(self, t, plan):
+        if plan != t.plan or not t.todo:
+            return
+        pin = t.cfg[3] >> 4 & 7
+        if pin == t.cfg[3] & 7:                          # the timer's pin: known to a fraction of a clock
+            clock, when, raw = t.seen_edge
+            if clock == self.cycle and before(t.next, when):
+                raw ^= 1
+        else:
+            raw = self._pins_at(self.cycle - SEEN) >> pin & 1
+        v = int(raw == t.rx_line) if t.cfg[4] & 7 == 1 else raw
+        stuff, equal = t.cfg[7] & 15, t.cfg[7] >> 4 & 1
+        extra = stuff and t.rx_run >= stuff
+        if equal:
+            t.rx_run = t.rx_run + 1 & 15 if not extra and v == t.rx_last else 1
+        else:
+            t.rx_run = t.rx_run + 1 & 15 if v and not extra else 0
+        t.rx_line, t.rx_last = raw, v
+        if not extra:
+            t.data = t.data << 1 & M32 | v if t.cfg[4] >> 4 & 1 else t.data | v << (t.got & 31)
+            t.got += 1
+            self._crc(t, v, 2)
+        t.sampler(self.cycle, next=t.next + t.cfg[0], todo=t.todo - (not extra))
+        if t.todo:
+            self._plan(t, self.cycle + 1)
 
     # -- bit engine
     def _crc(self, t, bit, source):
         width, feed = t.cfg[10] & 63, t.cfg[10] >> 6 & 3
-        if width and feed == source:
-            top = t.cfg[9] >> (width - 1) & 1
+        if feed == source:
+            top = t.cfg[9] >> (width - 1 & 63) & 1
             t.cfg[9] = (t.cfg[9] << 1 ^ (t.cfg[8] if top ^ bit else 0)) & ((1 << width) - 1)
 
-    def _send_bit(self, t, bit):
-        """One bit period on the line. Returns the actions as (offset, mask, value)."""
-        period, data, clk, code = t.cfg[0], t.cfg[1], t.cfg[2], t.cfg[4] & 7
-        dm = 1 << (data & 7)
-        cm = 1 << (data >> 4 & 7) if data >> 7 & 1 else 0
-        line = lambda v: dm if v else cm
-        a = []
-        if code == 0:
-            t.level = bit
-            a.append([0, dm | cm, line(bit)])
-        elif code == 1:
-            t.level ^= 1 - bit
-            a.append([0, dm | cm, line(t.level)])
-        elif code == 2:
-            a += [[0, dm | cm, line(1 - bit)], [period // 2, dm | cm, line(bit)]]
-        elif code == 3:
-            a += [[0, dm | cm, line(1)], [t.cfg[6] if bit else t.cfg[5], dm | cm, line(0)]]
-        if clk >> 3 & 1:
-            km, idle, phase = 1 << (clk & 7), clk >> 4 & 1, clk >> 5 & 1
-            first, second = (1 - idle, idle) if phase else (idle, 1 - idle)
-            a[0][1] |= km
-            a[0][2] |= km if first else 0
-            if len(a) == 1:
-                a.append([period // 2, 0, 0])
-            a[1][1] |= km
-            a[1][2] |= km if second else 0
-        return a
-
-    def _sample_offset(self, t):
-        code, period = t.cfg[4] & 7, t.cfg[0]
-        return {2: period * 3 // 4, 3: (t.cfg[5] + t.cfg[6]) // 2}.get(code, period // 2)
-
-    def _order(self, t, word, n):
-        msb = t.cfg[4] >> 4 & 1
-        return [word >> (n - 1 - i if msb else i) & 1 for i in range(n)]
-
-    def _engine(self, t, word, n, tx, rx):
-        """Generator: one step per thread slot, one line bit per step."""
-        period, stuff, same = t.cfg[0], t.cfg[7] & 15, t.cfg[7] >> 4 & 1
-        if rx:
-            yield from self._until(t, lambda: not t.samples)
-            t.rx, t.rx_n, t.rx_ready = 0, 0, n
-        bits, i, clocked = self._order(t, word, n) if tx else None, 0, t.cfg[2] >> 3 & 1
-        while i < n:
-            extra = False
-            if tx:
-                if stuff and t.run >= stuff:
-                    bit, extra = (1 - t.last if same else 0), True
-                else:
-                    bit = bits[i]
-                    self._crc(t, bit, 1)
-                t.run = (t.run + 1 if bit == t.last else 1) if same else (t.run + 1 if bit else 0)
-                t.last = bit
-                entries = [self._send_bit(t, bit)]
-                if clocked and t.cfg[2] >> 5 & 1 == 0 and i == n - 1:      # park the clock after the last bit
-                    km = 1 << (t.cfg[2] & 7)
-                    entries.append([[period, km, km if t.cfg[2] >> 4 & 1 else 0]])
-                yield from self._until(t, lambda: len(t.queue) + len(entries) <= EVENTS)
-                for acts in entries:
-                    self._entry(t, t.T, acts)
-            if rx:
-                when = self.now + signed(t.T + self._sample_offset(t) - self.now)
-                t.samples.append(when)
-                self.at(max(when + SEEN, self.now), self._sample, t, when)
-            t.T = t.T + period & M32
-            i += not extra
-            yield
-        if tx and stuff and t.run >= stuff:                                 # a stuffed bit owed after the last one
-            bit = 1 - t.last if same else 0
-            t.run, t.last = 1 if same else 0, bit
-            yield from self._until(t, lambda: len(t.queue) < EVENTS)
-            self._entry(t, t.T, self._send_bit(t, bit))
-            t.T = t.T + period & M32
-            yield
-
-    def _sample(self, t, when):
-        t.samples.remove(when)
-        pin = t.cfg[3] >> 4 & 7
-        v = self.level(pin, when if pin == t.cfg[3] & 7 else (when + UNITS // 2) // UNITS * UNITS)
-        if t.cfg[4] & 7 == 1:
-            v, t.rx_level = int(v == getattr(t, "rx_level", 1)), v
-        n, i = t.rx_ready, t.rx_n
-        t.rx |= v << (n - 1 - i if t.cfg[4] >> 4 & 1 else i)
-        t.rx_n += 1
-        self._crc(t, v, 2)
+    def _bits(self, t, word, count, tx, rx, only):
+        """One slot of send, recv or both. Returns whether the instruction is done."""
+        if rx and t.n == 0 and t.todo or tx and self._depth(t) >= DEPTH:
+            return False
+        stuff, equal = t.cfg[7] & 15, t.cfg[7] >> 4 & 1
+        data, sck, code = t.cfg[1], t.cfg[2], t.cfg[4] & 7
+        owed, over = bool(tx and stuff and t.run >= stuff), t.n == count
+        if rx and t.n == 0:
+            t.sampler(self.cycle + 1, next=t.T + self._mid(t), todo=count)
+            t.got, t.data, t.started = 0, 0, self.cycle + 1
+            t.moves = bool(only and (stuff or t.cfg[11] & 7))
+            self._plan(t, self.cycle + 2)
+        parks = tx and sck >> 3 & 1 and not sck >> 5 & 1
+        km = 1 << (sck & 7) if sck >> 3 & 1 else 0
+        if over and not owed:                                      # the clock returns to idle after the last bit
+            self._push_action(t, km, km if sck >> 4 & 1 else 0)
+            return True
+        if tx:
+            if owed:
+                bit = 1 - t.last if equal else 0
+            else:
+                bit = word >> (count - 1 - t.n if t.cfg[4] >> 4 & 1 else t.n) & 1
+                self._crc(t, bit, 1)
+            t.run = (t.run + 1 & 15 if bit == t.last else 1) if equal else (t.run + 1 & 15 if bit else 0)
+            t.level = t.level ^ 1 - bit if code == 1 else bit
+            t.last = bit
+            first = {2: 1 - bit, 3: 1}.get(code, t.level)
+            dm, cm = 1 << (data & 7), 1 << (data >> 4 & 7) if data >> 7 & 1 else 0
+            value = (dm if first else cm) | (km if (sck >> 4 ^ sck >> 5) & 1 else 0)
+            self._push_action(t, dm | cm | km, value, bool(km or code in (2, 3)), bit)
+        t.T = t.T + t.cfg[0]
+        if not owed:
+            t.n += 1
+        return t.n == count and not (tx and stuff and t.run >= stuff) and not parks
 
     # -- instructions
-    def _until(self, t, ready):
-        while not ready():
-            yield
-
     def _step(self, t):
-        """One slot of a thread. An instruction that has to wait is a generator resumed at each slot."""
         if not t.running:
             return
         if not before(self.now & M32, t.T):
             t.past = True
-        while t.edges and before(t.edges[0][0] & M32, t.T - isa.EARLY & M32):
+        t.drain(self.cycle)
+        pc, held, stale = t.pc, len(t.edges), t.stale()
+        nxt = self._execute(t)
+        if stale and len(t.edges) == held:
             t.edges.popleft()
-        g = getattr(t, "busy", None)
-        if g is None:
-            g = t.busy = self._execute(t)
-        try:
-            next(g)
-        except StopIteration:
-            t.busy = None
-            t.retired += 1
-        self.at(self.now + 4 * UNITS, self._step, t)
+        t.drained = self.cycle + 1
+        if nxt is not None:
+            t.pc, t.n = nxt, 0
+            if self.trace is not None:
+                rd = self.imem[pc] >> 24 & 7
+                self.trace.append((self.cycle, t.id, pc, t.T, t.r[rd]))
+        self.at(self.now + 4 * UNITS, self._step, t, phase=STEP)
+
+    def _load_crc(self, t, rd):
+        t.r[rd] = t.cfg[9]
 
     def _execute(self, t):
+        """Returns the next program counter, or None if the instruction has to wait."""
         op, rd, ra, rb, imm = isa.fields(self.imem[t.pc])
-        name, r, pc = isa.OPNAME.get(op), t.r, t.pc
-        word, a, nxt = self.imem[pc], r[ra], pc + 1 & 1023
+        name, r, now = isa.OPNAME.get(op), t.r, self.now & M32
+        word, a, nxt = self.imem[t.pc], r[ra], t.pc + 1 & 1023
         if name == "alu":
             r[rd] = isa.alu(imm & 7, a, r[rb])
         elif name == "alui":
@@ -272,7 +391,7 @@ class World:
         elif name == "li":
             r[rd] = signed(word, 24) & M32
         elif name == "lih":
-            r[rd] = r[rd] & 0xFFFFFF | (word & 0xFF) << 24
+            r[rd] = a & 0xFFFFFF | (word & 0xFF) << 24
         elif name == "br":
             b = signed(rb << 7 | imm >> 11, 10) & M32 if imm >> 10 & 1 else r[rb]
             if rd < 6 and isa.taken(rd, a, b):
@@ -282,77 +401,92 @@ class World:
         elif name == "jr":
             nxt = a & 1023
         elif name == "ld":
-            at = a + imm & 0x1FF
-            r[rd] = t.cfg[9] if at == isa.CRC_ADDRESS else self.dmem[at & 255]
+            at = a + signed(imm, 18)
+            if at >> 8 & 1:                                        # the CRC as it is a clock later
+                self.at(self.now + UNITS, self._load_crc, t, rd, phase=LOAD)
+            else:
+                r[rd] = self.dmem[at & 255]
         elif name == "st":
             self.dmem[a + imm & 255] = r[rb]
         elif name == "adv":
-            t.T = t.T + (word & 0x7FFFFFF) & M32
+            t.T = t.T + (word & 0x7FFFFFF)
         elif name == "advr":
-            t.T = t.T + a & M32
+            t.T = t.T + a
         elif name == "sync":
-            lead = self.now + imm & M32
-            if t.past or before(t.T, lead):
-                t.T = lead
+            if t.past or before(t.T, now + imm & M32):
+                t.T = now + imm
         elif name == "time":
             if imm & 3 == 2:
                 t.T = a
             else:
-                r[rd] = self.now & M32 if imm & 3 else t.T
+                r[rd] = now if imm & 3 else t.T
         elif name == "wait":
-            yield from self._until(t, lambda: not before(self.now & M32, t.T + signed(imm, 18) & M32))
+            if before(now, t.T + signed(imm, 18) & M32):
+                return None
         elif name in ("pin", "pinr"):
-            yield from self._until(t, lambda: len(t.queue) < EVENTS)
-            self._act(t, imm >> 8 & 255, imm & 255 if name == "pin" else a, t.T)
+            if self._depth(t) >= DEPTH:
+                return None
+            self._push_action(t, imm >> 8 & 255, imm & 255 if name == "pin" else a)
         elif name == "edge":
-            nxt = yield from self._edge(t, rd, imm >> 10 & 3, t.T + a & M32, nxt, imm & 1023)
+            limit = t.T + a & M32
+            if t.edges and not t.stale() and before(t.edges[0][0], limit):
+                when, level = t.edges.popleft()
+                if not imm >> 10 & (1 if level else 2):
+                    return None
+                t.T = r[rd] = when
+            elif not before(now - SEEN * UNITS & M32, limit):
+                nxt = imm & 1023
+            else:
+                return None
         elif name == "input":
-            yield from self._until(t, lambda: not before(self.now - SEEN & M32, t.T))
-            when = self.now + signed(t.T - self.now)
-            r[rd] = sum(self.level(p, when) << p for p in range(8))
+            if before(now - SEEN * UNITS & M32, t.T):
+                return None
+            wanted = self.cycle - signed((now - t.T & M32) // UNITS, 24)
+            r[rd] = self._pins_at(max(wanted, self.cycle - SEEN - 4))
         elif name in ("cfg", "cfgi"):
             i, v = (imm & 31, a) if name == "cfg" else (word >> 22 & 31, word & 0x3FFFFF)
-            t.cfg[i] = v
+            idle = not t.todo
+            if (i <= 2 or 4 <= i <= 7) and not (idle and not self._depth(t)) or (i == 3 or i >= 8) and not idle:
+                return None                                        # actions or samples still use the old value
+            t.cfg[i] = v & {0: 0xFFFFFF, 1: 255, 2: 63, 3: 127, 4: 31, 5: 0xFFFFF, 6: 0xFFFFF, 7: 31, 10: 255,
+                            11: 7}.get(i, M32)
             if i == 3:
                 t.edges.clear()
+                t.muted = self.cycle + MUTE
+                if not self.replay:
+                    p = v & 7
+                    t.seen_edge = (-1, 0, self._pins_at(self.cycle - SEEN) >> p & 1)
+                    for when, level in self.wave[p][1:]:
+                        if ceil_clock(when) + SEEN > self.cycle:
+                            self._see(t, p, when, level)
+            elif i == 7:
+                t.run, t.rx_run, t.rx_last = 0, 0, 1
         elif name in ("send", "both", "recv"):
-            t.pc = pc
-            yield from self._engine(t, a, imm & 63, name != "recv", name != "send")
+            if not self._bits(t, a, imm & 63, name != "recv", name != "send", name == "recv"):
+                return None
         elif name == "get":
-            yield from self._until(t, lambda: t.rx_n >= t.rx_ready)
-            r[rd] = t.rx
+            if t.todo:
+                return None
+            r[rd] = t.data
+            if t.moves:
+                t.T = t.next - self._mid(t)
         elif name == "push":
-            yield from self._until(t, lambda: len(self.to_host) < 4)
+            if len(self.to_host) >= DEPTH:
+                return None
             self.to_host.append(a)
         elif name == "pop":
-            yield from self._until(t, lambda: self.from_host)
-            r[rd] = self.from_host.popleft()
+            if not self.mail[t.id]:
+                return None
+            r[rd] = self.mail[t.id].popleft()
         elif name == "signal":
             for o in self.threads:
                 o.event |= bool(imm >> o.id & 1)
         elif name == "wfs":
-            yield from self._until(t, lambda: t.event)
+            if not t.event:
+                return None
             t.event = False
         else:
             t.running = False
             if name != "halt":
                 t.flags.add("fault")
-            return
-        t.pc = nxt
-
-    def _edge(self, t, rd, kind, limit, nxt, target):
-        while True:
-            while t.edges and t.edges[0][0] + SEEN <= self.now:
-                when, level = t.edges[0]
-                if before(when & M32, t.T - isa.EARLY & M32):
-                    t.edges.popleft()
-                    continue
-                if not before(when & M32, limit):
-                    break
-                t.edges.popleft()
-                if kind & (1 if level else 2):
-                    t.T = t.r[rd] = when & M32
-                    return nxt
-            if not before(self.now - SEEN & M32, limit):
-                return target
-            yield
+        return nxt

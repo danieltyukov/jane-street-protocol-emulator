@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Random programs on the chip and on the model, compared instruction by instruction.
+
+Every finished instruction has to match in clock, thread, address, T and result; every output edge has to be where the
+model puts it, to one delay step; memory and flags have to agree at the end. The model takes its inputs from what the
+chip's edge timers reported, so their rounding does not count as a difference; their accuracy has its own bench.
+
+The simulation uses a delay-line model with one event per edge. The first --detailed programs also run with every delay
+step modelled on its own, and the two traces must be the same.
+
+    run.py [--seeds N] [--first N] [--cycles N] [--jobs N] [--src DIR]
+"""
+import argparse
+import heapq
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from vernier import isa  # noqa: E402
+from vernier.asm import assemble  # noqa: E402
+from vernier.model import World  # noqa: E402
+
+
+def thread_source(rng, tid, length):
+    """A thread that mixes everything. r7 is kept as a time limit, r6 as a loop counter."""
+    pins = [tid, tid + 4]                    # threads share pins now and then, to test who goes first
+    if rng.random() < 0.3:
+        pins.append(rng.randrange(8))
+    mask = sum({1 << p for p in pins})
+    reg = lambda: f"r{rng.randrange(6)}"
+    L = [f".thread {tid}", f"li r7, {rng.randrange(20, 400)}clk"]
+    L += [f"li r{i}, {rng.randrange(-1 << 23, 1 << 23)}" for i in range(6)]
+    label = 0
+
+    def setup():
+        period = rng.choice([rng.randrange(1024, 3000), rng.randrange(1024, 20000)])
+        code = rng.choice([0, 0, 1, 2, 3])
+        if code == 2:
+            period = max(period, 1536)
+        two = f"{pins[0]} | {pins[1]} << 4 | {rng.randrange(2) << 7}"
+        clock = rng.choice([0, 0, 8 | pins[1] | rng.randrange(4) << 4]) if code in (0, 1) else 0
+        stuff = rng.choice([0, 0, 5 | 16, 6, 3]) if not clock else 0
+        same = rng.random() < 0.6
+        timer = rng.randrange(8)
+        yield f"cfg period, {period}"
+        yield f"cfg data, {two if not clock else pins[0]}"
+        yield f"cfg clock, {clock}"
+        yield f"cfg code, {code | rng.randrange(2) << 4}"
+        yield f"cfg high0, {rng.randrange(600, max(601, period // 2))}"
+        yield f"cfg high1, {rng.randrange(600, max(601, period - 520))}"
+        yield f"cfg stuff, {stuff}"
+        yield f"cfg timed, {timer | 8 | (timer if same else rng.randrange(8)) << 4}"
+        yield f"cfg follow, {rng.choice([0, 0, 1, 2, 3])}"
+        width = rng.choice([5, 8, 15, 16, 32])
+        yield f"liw r0, {rng.getrandbits(width) | 1}"
+        yield "cfg poly, r0"
+        yield f"cfg crc, {rng.getrandbits(min(width, 22))}"
+        yield f"cfg crclen, {width | rng.randrange(4) << 6}"
+        yield f"sync {rng.randrange(20, 80)}clk"
+    L += list(setup())
+    while len(L) < length:
+        k = rng.random()
+        if k < 0.30:
+            op = rng.choice(isa.ALU)
+            L.append(f"{op} {reg()}, {reg()}, {rng.choice([reg(), str(rng.randrange(-131072, 131072))])}")
+        elif k < 0.36:
+            L.append(f"st {reg()}, [r{rng.randrange(6)}]" if rng.random() < 0.5 else f"ld {reg()}, [r{rng.randrange(6)}]")
+        elif k < 0.40:
+            L.append(f"{rng.choice(isa.COND)} {reg()}, {rng.choice([reg(), str(rng.randrange(-512, 512))])}, s{tid}_{label}")
+            L.append(f"xor {reg()}, {reg()}, {reg()}")
+            L.append(f"s{tid}_{label}: add r5, r5, 1")
+            label += 1
+        elif k < 0.52:
+            v = rng.randrange(256)
+            L.append(f"pin {rng.choice([mask, 1 << pins[0]])}, {rng.choice([str(v), reg()])}")
+            L.append(f"adv {rng.randrange(512, 6000)}")
+        elif k < 0.58:
+            L.append(rng.choice([f"sync {rng.randrange(4, 60)}clk", f"wait {rng.randrange(-4000, 500)}", f"now {reg()}", f"gett {reg()}"]))
+        elif k < 0.70:
+            L.append(f"{rng.choice(['send', 'both'])} {reg()}, {rng.randrange(1, 33)}")
+        elif k < 0.76:
+            L.append(f"recv {rng.randrange(1, 33)}")
+        elif k < 0.82:
+            L.append(f"get {reg()}")
+        elif k < 0.90:
+            L.append(f"edge {reg()}, {rng.choice(list(isa.KIND))}, r7, s{tid}_{label}")
+            L.append(f"s{tid}_{label}: xor {reg()}, {reg()}, {reg()}")
+            label += 1
+        elif k < 0.93:
+            L.append(f"in {reg()}")
+        elif k < 0.95:
+            L.append(f"signal {1 << rng.randrange(4)}")
+        elif k < 0.97:
+            L += list(setup())
+        else:
+            L += [f"li r6, {rng.randrange(1, 4)}", f"l{tid}_{label}: add r1, r1, r6", "sub r6, r6, 1",
+                  f"bne r6, 0, l{tid}_{label}"]
+            label += 1
+    return L + ["halt"]
+
+
+def stimulus(rng, cycles):
+    out = []
+    for p in range(8):
+        t, v = rng.randrange(6000, 20000), 1
+        gap = rng.choice([1500, 4000, 20000, 200000])
+        while t < cycles * 256:
+            v ^= 1
+            out.append((t, p, v))
+            t += rng.randrange(700, gap)
+    return sorted(out)
+
+
+def compare(seed, cycles, exe, keep, detailed=None):
+    rng = random.Random(seed)
+    who = rng.choice([1, 15, 15, rng.randrange(1, 16)])
+    src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 120))) for t in range(4) if who >> t & 1)
+    prog = assemble(src)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(keep or tmp)
+        d.mkdir(exist_ok=True)
+        (d / "prog.s").write_text(src)
+        words = prog.words + [0] * (1024 - len(prog.words))
+        (d / "prog.hex").write_text("\n".join(f"{w:08x}" for w in words))
+        data = [rng.getrandbits(32) for _ in range(256)]
+        (d / "data.hex").write_text("\n".join(f"{w:08x}" for w in data))
+        (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles)))
+        entry = sum(pc << 10 * t for t, pc in prog.entry.items())
+        for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
+            if sim:
+                r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",
+                                    f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+entry={entry:x}", f"+who={who:x}"],
+                                   capture_output=True, text=True, timeout=300)
+                if r.returncode:
+                    return f"seed {seed}: simulator: {(r.stdout + r.stderr)[-300:]}", {}
+        if detailed and (d / "trace.txt").read_text() != (d / "trace_detailed.txt").read_text():
+            return f"seed {seed}: the two delay-line models differ", {}
+        lines = [x.split() for x in (d / "trace.txt").read_text().splitlines()]
+    edges = [(int(a), int(b), int(c, 16), int(v)) for k, a, b, c, v in (x for x in lines if x[0] == "E")]
+    pins = [(int(x[1]), int(x[2], 16)) for x in lines if x[0] == "P"]
+    w = World(prog, replay=dict(edges=edges, pins=pins), start=20)
+    w.dmem = data
+    w.trace, w.now = [], 0
+    end = cycles * 256
+    w.at(end, lambda: None)
+    while w._heap and w._heap[0][0] < end:
+        w.now, _, _, fn, args = heapq.heappop(w._heap)
+        fn(*args)
+    ours = [x for x in w.trace if x[0] < cycles]
+    theirs = [x for x in lines if x[0] == "R" and int(x[1]) < cycles]
+    for i in range(max(len(ours), len(theirs))):
+        a = ours[i] if i < len(ours) else None
+        b = theirs[i] if i < len(theirs) else None
+        same = a and b and a[:3] == tuple(map(int, b[1:4])) and a[3] == int(b[4], 16) and (b[5] == "-" or a[4] == int(b[5], 16))
+        if not same:
+            name = isa.OPNAME.get(prog.words[int((b[3] if b else a[2]))] >> 27)
+            m = a and f"clock {a[0]} thread {a[1]} pc {a[2]} T {a[3]:08x} r {a[4]:08x}"
+            return f"seed {seed}: instruction {i} ({name}): model {m}, chip {' '.join(b[1:]) if b else None}", {}
+    # edges at the pins
+    near = slipped = 0
+    for p in range(8):
+        want = [e for e in w.wave[p][1:] if e[0] < end - 2048]
+        have = [(int(x[1]), int(x[3])) for x in lines if x[0] == "Y" and int(x[2]) == p and int(x[1]) < end - 2048]
+        flagged = [int(x[1]) for x in lines if x[0] == "C" and int(x[2]) == p]     # edges the chip says it could not place
+        for a, b in zip(want, have):
+            if a[1] == b[1] and -3 <= b[0] - a[0] <= 3:
+                continue
+            if a[1] != b[1] or not any(0 <= a[0] // 256 - c <= 8 for c in flagged):
+                return f"seed {seed}: pin {p}: model {a}, chip {b}", {}
+            near += 1
+        if abs(len(want) - len(have)) > 1:                   # one may fall on either side of the end
+            return f"seed {seed}: pin {p}: model has {len(want)} edges, chip {len(have)}", {}
+        slips = [int(x[1]) for x in lines if x[0] == "S" and int(x[2]) == p]
+        if slips != [c for c in w.slips[p] if c < cycles]:
+            return f"seed {seed}: pin {p}: late edges in clocks {w.slips[p][:4]} in the model, {slips[:4]} on the chip", {}
+        slipped += len(slips)
+    mem = [int(x[2], 16) for x in lines if x[0] == "M"]
+    if mem != w.dmem:
+        return f"seed {seed}: data memory differs", {}
+    flags = next(x for x in lines if x[0] == "F")
+    for i, name in enumerate(("late", "lost", "fault")):
+        if int(flags[1 + i], 16) != sum(1 << t.id for t in w.threads if name in t.flags):
+            return f"seed {seed}: flag {name} differs", {}
+    seen = {}
+    for x in theirs:
+        n = isa.OPNAME.get(prog.words[int(x[3])] >> 27)
+        seen[n] = seen.get(n, 0) + 1
+    seen["pin edges"] = sum(len(x) - 1 for x in w.wave)
+    seen["flagged edges"], seen["late edges"] = near, slipped
+    seen["late programs"] = int(int(flags[1], 16) != 0)
+    return None, seen
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--seeds", type=int, default=40)
+    a.add_argument("--first", type=int, default=1)
+    a.add_argument("--cycles", type=int, default=6000)
+    a.add_argument("--jobs", type=int, default=5)
+    a.add_argument("--src", default=str(ROOT / "src"))
+    a.add_argument("--detailed", type=int, default=8)
+    a.add_argument("--keep", help="folder for one seed's files")
+    a = a.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = f"{tmp}/sim"
+        src = [str(x) for x in sorted(pathlib.Path(a.src).glob("*.v"))]
+        for out, flags in ((exe, ["-DVN_FAST"]), (exe + "_detailed", [])):
+            subprocess.run(["iverilog", "-g2012", *flags, "-o", out, str(ROOT / "test/lockstep/tb.v"), *src], check=True)
+        total, bad = {}, []
+        with ThreadPoolExecutor(a.jobs) as pool:
+            for err, seen in pool.map(lambda s: compare(s, a.cycles, exe, a.keep, exe + "_detailed" if s < a.first + a.detailed else None), range(a.first, a.first + a.seeds)):
+                if err:
+                    bad.append(err)
+                for k, v in seen.items():
+                    total[k] = total.get(k, 0) + v
+    print("\n".join(bad[:12]))
+    print(f"{a.seeds - len(bad)} of {a.seeds} programs agree; " + ", ".join(f"{k} {v}" for k, v in sorted(total.items(), key=lambda x: str(x[0]))))
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    main()

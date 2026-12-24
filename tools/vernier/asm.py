@@ -116,7 +116,8 @@ class Assembler:
         if name in ("li", "lih"):
             need(2)
             v = self.ranged(a[1], 24, True) if name == "li" else self.ranged(a[1], 8)
-            return isa.OP[name] << 27 | self.reg(a[0]) << 24 | v
+            r = self.reg(a[0])
+            return isa.OP[name] << 27 | r << 24 | (r << 21 if name == "lih" else 0) | v
         if name in ("ld", "st"):
             need(2)
             ra, imm = self.address(a[1])

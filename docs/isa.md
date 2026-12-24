@@ -31,7 +31,7 @@ Fields an instruction does not use must be zero.
 | 1 | `add/sub/and/or/xor/shl/shr/sar rd, ra, rb` | function in imm[2:0] |
 | 2 | the same with a constant: `add rd, ra, imm` | function in the rb field, imm sign-extended from 18 bits |
 | 3 | `li rd, imm` | imm[23:0] sign-extended |
-| 4 | `lih rd, imm` | replaces rd[31:24] |
+| 4 | `lih rd, imm` | replaces rd[31:24]. The ra field repeats rd |
 
 Shifts use the low five bits of their second operand.
 
@@ -110,8 +110,8 @@ Unused operation codes stop the thread and set its fault flag.
 | 7 | `stuff` | bits 3:0: insert a bit after this many. Bit 4: count equal bits (CAN) instead of ones (USB) |
 | 8 | `poly` | CRC polynomial |
 | 9 | `crc` | CRC value: write to start, and read back with `ld` at address 0x100 |
-| 10 | `crclen` | CRC width, reflection and what feeds it |
-| 11 | `follow` | clock recovery (not in the model yet): how strongly an edge on the timed pin pulls T while receiving |
+| 10 | `crclen` | bits 5:0: CRC width, 1 to 32. Bits 7:6: what feeds it: 0 nothing, 1 the bits `send` and `both` put out, 2 the bits received |
+| 11 | `follow` | clock recovery while receiving on the timed pin: every edge moves the next sample by its error divided by 2^(follow - 1). 0: off |
 
 ## Settings, per pin, written by the host
 
@@ -127,7 +127,7 @@ Each flag stays set until the host clears it. The first late action's time is ke
 | Flag | Meaning |
 |---|---|
 | `late` | an action reached the pin stage after its time |
-| `close` | two changes of one pin came too close for the edge placer |
+| `close` | an edge of this pin is not exactly where it was asked to be: it followed another one too soon for the edge placer, or left late because a queue or another thread held it up |
 | `blur` | a pulse shorter than a clock on the timed pin |
 | `lost` | an input edge arrived while the edge queue was full |
 | `fault` | an unused operation code |

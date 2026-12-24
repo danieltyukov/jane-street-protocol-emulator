@@ -39,6 +39,14 @@ endmodule
 // Tap k is the input after k steps, in the input's polarity.
 module vn_taps #(parameter integer PS = 220, parameter integer WIDE = 0) (input wire a, output wire [63:0] tap);
   wire [63:0] t;
+`ifdef VN_FAST
+  // Simulation only: all taps scheduled by the input edge itself. test/lockstep/run.py --detailed checks it.
+  integer k;
+  reg [63:0] f;
+  initial begin #0 f = {64{a}}; end
+  always @(a) begin f[0] = a; for (k = 1; k < 64; k = k + 1) f[k] <= #(k * PS / 1000.0) a; end
+  assign tap = f;
+`else
   assign t[0] = a;
   genvar i;
   generate
@@ -54,9 +62,16 @@ module vn_taps #(parameter integer PS = 220, parameter integer WIDE = 0) (input 
 `endif
     end
   endgenerate
+`endif
 endmodule
 
 module vn_line #(parameter integer PS = 220) (input wire a, input wire [5:0] sel, output wire y);
+`ifdef VN_FAST
+  reg r;
+  initial begin #0 r = a; end
+  always @(a) r <= #(sel * PS / 1000.0) a;
+  assign y = r;
+`else
   wire [63:0] tap;
   wire [15:0] m;
   wire [3:0]  n;
@@ -71,5 +86,6 @@ module vn_line #(parameter integer PS = 220) (input wire a, input wire [5:0] sel
     end
   endgenerate
   vn_mux4 u_out (.a(n), .s(sel[5:4]), .x(y));
+`endif
 endmodule
 `default_nettype wire

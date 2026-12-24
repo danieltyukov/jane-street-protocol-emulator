@@ -42,7 +42,8 @@ module vn_placer #(
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       {e1, v1, h1, tap1} <= 9'd0;
-      {level, turn, go, half, line, close} <= 6'd0;
+      level <= 1'b1;                       // a pin rests high, which in open-drain mode is released
+      {turn, go, half, line, close} <= 5'd0;
       sel0 <= 6'd0; sel1 <= 6'd0; busy0 <= 3'd0; busy1 <= 3'd0;
       pos <= 2'd0; neg_d <= 2'd0;
     end else begin
@@ -76,6 +77,6 @@ module vn_placer #(
   wire y0, y1;
   vn_line #(.PS(PS)) u_line0 (.a(pos[0] ^ neg[0]), .sel(sel0), .y(y0));
   vn_line #(.PS(PS)) u_line1 (.a(pos[1] ^ neg[1]), .sel(sel1), .y(y1));
-  assign y = y0 ^ y1;
+  assign y = ~(y0 ^ y1);
 endmodule
 `default_nettype wire

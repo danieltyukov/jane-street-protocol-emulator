@@ -9,7 +9,7 @@ module tb_placer;
   parameter integer SEED = 1;
   parameter integer MIN = 2;
   localparam real TCK = 16.667;
-  reg clk = 0, rst_n = 0, ev = 0, val = 0;
+  reg clk = 0, rst_n = 0, ev = 0, val = 1;
   reg [7:0] frac = 0;
   wire y, close;
   // steps in half a clock, times 4, rounded: what calibration will deliver

@@ -49,7 +49,7 @@ def test_receive(program, baud, error):
 def test_late_is_reported():
     w = World(assemble("sync 1clk\n pin 1, 0\n halt"))
     w.run(1e-6)
-    assert w.threads[0].flags == {"late"} and w.actions[0][3] == 0
+    assert w.threads[0].flags == {"late"} and w.level(0) == 0
 
 
 def test_judge_rejects_a_wrong_rate(program):

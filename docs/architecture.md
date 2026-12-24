@@ -35,7 +35,7 @@ Two things follow:
 | Host port | SPI target: load, start, stop, read results, set skew |
 
 Pins: the eight bidirectional pins are the protocol pins. Three inputs and two outputs form the host port with
-its interrupt. The remaining five inputs and six outputs are ordinary pins at clock resolution.
+its interrupt. The other six outputs show which threads run and whether a flag is set.
 
 ## How a thread keeps time
 
