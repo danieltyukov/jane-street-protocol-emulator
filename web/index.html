@@ -250,7 +250,9 @@ i.chip { font-style: normal; }
       <p id="verdict" aria-live="polite"></p>
       <p id="why"></p>
       <p class="quiet">The blue band ends where the codec's setup or hold time is no longer met. Those two numbers are what the measurement finds.
-      In three seconds the chip fills in <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/fpga/README.md#what-was-measured">the codec's whole SPI timing table</a>.</p>
+      In four seconds the chip fills in <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/fpga/README.md#what-was-measured">the codec's whole SPI timing table</a>.</p>
+      <p class="quiet">Is it right? A CAN controller's registers say when it reads a bit. Measured the same way from outside, that moment was
+      <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/fpga/README.md#four-more-controllers-and-a-known-answer">never more than 3.3&nbsp;ns off</a>.</p>
     </div>
   </div>
 </section>

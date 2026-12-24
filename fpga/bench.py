@@ -12,6 +12,8 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "test")]
 from protocols.bench import program                                       # noqa: E402
+from vernier.asm import assemble                                         # noqa: E402
+from vernier.host import DMEM                                            # noqa: E402
 from vernier.jtag import Board                                           # noqa: E402
 
 START, STOP, READ, NACK = 0x100, 0x200, 0x400, 0x800
@@ -22,6 +24,43 @@ def load(path):
     subprocess.run(["openFPGALoader", "-b", "pynq_z2", str(path)], check=True, capture_output=True)
 
 
+# Times 64 rising and 64 falling edges of a pin with the pin's own input, at every fourth fraction of a clock.
+PATH = """
+.clock 40MHz
+.equ PIN 0
+.thread 0
+        cfg  timed, 8 | PIN
+        liw  r7, 64clk
+        li   r5, 0
+        li   r6, 0
+        sync 64clk
+        pin  1 << PIN, 0
+        wait 40clk
+next:   sync 64clk
+        adv  r5
+        pin  1 << PIN, 1 << PIN
+        gett r1
+        edge r2, rise, r7, none
+        sub  r2, r2, r1
+        st   r2, [r6]
+        sett r1
+        adv  40clk
+        pin  1 << PIN, 0
+        gett r1
+        edge r2, fall, r7, none
+        sub  r2, r2, r1
+        st   r2, [r6 + 64]
+        add  r5, r5, 4
+        add  r6, r6, 1
+        blt  r6, 64, next
+        sync 64clk
+        pin  1 << PIN, 1 << PIN
+none:   cfg  timed, 0
+        push r6
+        halt
+"""
+
+
 class Bench:
     def __init__(self, mhz):
         self.board, self.mhz = Board(), mhz
@@ -30,6 +69,7 @@ class Bench:
     def run(self, name, modes, skew=None, threads=None, **settings):
         prog = program(name, clock=self.mhz, **settings)
         self.do(self.host.stop(0, 1, 2, 3))
+        self.do(self.host.poll())                             # words left over from the program before
         for p in range(8):
             self.do(self.host.pin(p, modes.get(p, "in"), (skew or {}).get(p, 0)))
         self.do(self.host.load(prog))
@@ -52,21 +92,37 @@ class Bench:
         return got[first:]
 
 
+    def path(self, pin):
+        """How long an edge takes from the edge placer to the pad and back in, in ns: rising, falling.
+
+        What is outside sees a pin early or late by the way out. The difference between two pins is this one's, if their ways in
+        are equally long. In an FPGA it can be several ns and is another one in every build."""
+        self.do(self.host.stop(0, 1, 2, 3))
+        self.do(self.host.pin(pin, "pp"))
+        self.do(self.host.load(assemble(PATH, settings=dict(PIN=pin))))
+        self.do(self.host.clear())
+        self.do(self.host.start(0))
+        if self.talk([], 1) != [64]:
+            raise RuntimeError(f"p{pin} does not follow its own output")
+        times = [w - (w >> 31 << 32) for w in self.do(self.host.read(DMEM, 128))]
+        return tuple(sum(x) / 64 / 256 * 1000 / self.mhz for x in (times[:64], times[64:]))
+
+
 class Codec:
     """Registers of the ADAU1761 through programs/i2c_controller.s on p0 and p1."""
 
-    def __init__(self, bench):
-        self.bench = bench
+    def __init__(self, bench, device=CODEC):
+        self.bench, self.device = bench, device
 
     def write(self, address, *data):
-        words = [START | CODEC << 1, address >> 8, address & 255, *data]
+        words = [START | self.device << 1, address >> 8, address & 255, *data]
         words[-1] |= STOP
         got = self.bench.talk(words, len(words))
         if any(w & 1 for w in got):
             raise RuntimeError(f"not acknowledged: {[hex(w) for w in got]}")
 
     def read(self, address, count=1):
-        words = [START | CODEC << 1, address >> 8, address & 255, START | CODEC << 1 | 1] + [READ] * count
+        words = [START | self.device << 1, address >> 8, address & 255, START | self.device << 1 | 1] + [READ] * count
         words[-1] |= NACK | STOP
         got = self.bench.talk(words, len(words))
         if any(w & 1 for w in got[:4]):

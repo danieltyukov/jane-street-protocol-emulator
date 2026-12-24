@@ -6,14 +6,14 @@ Usage: fpga/margins.py MHZ [file.bit]
 
 programs/spi_controller.s writes registers of the codec, unchanged, while the skew of the data pin moves all its edges
 against the clock's. What was written is then read back without skew. Where the data stops arriving is the limit of
-the codec, and its datasheet promises 5 ns on both sides.
+the codec, and its datasheet promises 5 ns on both sides. The pins' own delays are measured first and taken out.
 
 The codec leaves its I2C mode with the first use of its select line and only returns to it when it loses power.
 """
 import sys
 import time
 
-from bench import Bench, load
+from bench import Bench, Codec, load
 
 SCK, MISO, CS, MOSI = range(4)
 MODES = {SCK: "pp", MISO: "in", CS: "pp", MOSI: "pp"}
@@ -50,6 +50,22 @@ class Spi:
         self.bench.do(self.bench.host.pin(MOSI, "pp", 0))
 
 
+def wake(bench):
+    """Gets the codec out of its I2C mode for good. A mistimed write can put it back there, by hitting a register at 0x403D."""
+    for device in range(0x38, 0x3C):                      # its address follows two pins that now have other uses
+        bench.run("i2c_controller", {SCK: "od", MISO: "od"})
+        try:
+            Codec(bench, device).write(0x403D, 0)
+        except RuntimeError:
+            pass                                          # it leaves at once and does not acknowledge the last byte either
+    spi = Spi(bench, 1_000_000)
+    for _ in range(3):                                    # three uses of the select line switch it to SPI
+        spi.transfer(0)
+    spi.write(0x4000, 0x01)
+    if arrives(spi, 0) != 4:
+        raise RuntimeError("the codec does not answer any more: switch the board off and on")
+
+
 def arrives(spi, units, tries=4):
     """How many of the written pairs come back right when the data line is `units`/256 clock late."""
     good = 0
@@ -75,6 +91,11 @@ def edge(spi, bad, tries=8):
     return good
 
 
+def data_delay(bench):
+    """How much later than the rising clock edge a data edge gets to the codec if both are asked for at the same time, in ns."""
+    return sum(bench.path(MOSI)) / 2 - bench.path(SCK)[0]
+
+
 def main():
     mhz = float(sys.argv[1])
     if len(sys.argv) > 2:
@@ -84,7 +105,8 @@ def main():
     b.do(b.host.check())
     c = b.do(b.host.calibrate(MOSI))
     ns = 1000 / mhz / 256                                 # one unit of skew
-    print(f"one output step is {256 * ns / c['out_steps_per_clock']:.3f} ns")
+    behind = data_delay(b)
+    print(f"one output step is {256 * ns / c['out_steps_per_clock']:.3f} ns, and the data pin is {behind:.2f} ns behind the clock pin")
     spi = Spi(b, 1_000_000)
     for _ in range(3):
         spi.transfer(0)                                   # three uses of the select line switch the codec to SPI
@@ -99,9 +121,9 @@ def main():
             print(f"{rate / 1e6:4.0f} MHz  does not work without skew")
             continue
         late, early = edge(spi, min(1023, half + 128)), edge(spi, max(-1024, -half - 128))
-        setup, hold = half - late, half + early
-        print(f"{rate / 1e6:4.0f} MHz  {early * ns:8.2f} .. {late * ns:6.2f} ns     {setup * ns:6.2f} / {hold * ns:5.2f} ns"
-              f"                      {(setup + hold) * ns:5.2f} ns")
+        setup, hold = (half - late) * ns - behind, (half + early) * ns + behind
+        print(f"{rate / 1e6:4.0f} MHz  {early * ns:8.2f} .. {late * ns:6.2f} ns     {setup:6.2f} / {hold:5.2f} ns"
+              f"                      {setup + hold:5.2f} ns")
     spi = Spi(b, 1_000_000)
     spi.write(VOLUME, 0, 0)
     print("flags:", b.do(b.host.flags()))

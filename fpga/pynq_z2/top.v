@@ -8,12 +8,15 @@
 //   p1  SDA,  or COUT (data from it)      p5  LRCLK
 //   p2  ADDR0, or CLATCH (select)         p6  DAC_SDATA (to the codec)
 //   p3  ADDR1, or CDATA (data to it)      p7  ADC_SDATA (from the codec)
+//
+// With VN_ZYNQ they go to controllers of the Zynq's processor side instead, which are finished silicon: see zynq.v.
 `default_nettype none
 `ifndef OUT_DIV
 `define OUT_DIV 15.000
 `endif
 module top (
     input  wire       clk125,        // from the Ethernet PHY
+`ifndef VN_ZYNQ
     inout  wire       codec_scl,
     inout  wire       codec_sda,
     output wire       codec_mclk,
@@ -22,6 +25,7 @@ module top (
     inout  wire       codec_dac,
     inout  wire       codec_adc,
     inout  wire [1:0] codec_addr,
+`endif
     output wire [3:0] led
 );
   // 125 MHz / 5 * 36 = 900 MHz; / OUT_DIV for the chip (15.000 is 60 MHz), / 75 = 12 MHz for the codec
@@ -33,7 +37,9 @@ module top (
       .PWRDWN(1'b0), .RST(1'b0), .LOCKED(locked));
   BUFG u_clk  (.I(clk_raw), .O(clk));
   BUFG u_mclk (.I(mclk_raw), .O(mclk));
+`ifndef VN_ZYNQ
   assign codec_mclk = mclk;
+`endif
 
   wire sel, shift, tck, tdi, miso;
   BSCANE2 #(.JTAG_CHAIN(1)) u_jtag (.SEL(sel), .SHIFT(shift), .TCK(tck), .TDI(tdi), .TDO(miso), .CAPTURE(), .DRCK(),
@@ -50,6 +56,9 @@ module top (
       .uio_out(uio_out), .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(locked));
   assign miso = uo[0];
 
+`ifdef VN_ZYNQ
+  zynq u_zynq (.level(uio_out | ~uio_oe), .bus(uio_in));
+`else
   IOBUF u_p0 (.I(uio_out[0]), .T(!uio_oe[0]), .O(uio_in[0]), .IO(codec_scl));
   IOBUF u_p1 (.I(uio_out[1]), .T(!uio_oe[1]), .O(uio_in[1]), .IO(codec_sda));
   IOBUF u_p2 (.I(uio_out[2]), .T(!uio_oe[2]), .O(uio_in[2]), .IO(codec_addr[0]));
@@ -58,6 +67,7 @@ module top (
   IOBUF u_p5 (.I(uio_out[5]), .T(!uio_oe[5]), .O(uio_in[5]), .IO(codec_lrclk));
   IOBUF u_p6 (.I(uio_out[6]), .T(!uio_oe[6]), .O(uio_in[6]), .IO(codec_dac));
   IOBUF u_p7 (.I(uio_out[7]), .T(!uio_oe[7]), .O(uio_in[7]), .IO(codec_adc));
+`endif
   assign led = {uo[7], uo[6], uo[2], locked};
 endmodule
 `default_nettype wire

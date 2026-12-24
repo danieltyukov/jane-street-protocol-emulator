@@ -28,7 +28,7 @@ MCS-48 need more wires than the chip has.
 | SDA2506 memory of old television sets | `sda2506` | controller | memory model that insists on 10 ms per erase or write, sigrok `sda2506` |
 | Parallel output with a strobe | `parallel` | sender | sigrok `parallel` |
 | 1-Wire | `onewire` | bus master | sensor model, sigrok `onewire_network` |
-| CAN 2.0A, 500 kbit/s, with arbitration and acknowledge | `can` | node | sigrok `can`, a rival node that wins the arbitration |
+| CAN 2.0A, 500 kbit/s, with arbitration and acknowledge | `can` | node | sigrok `can`, a second node that checks, acknowledges and competes, and the CAN controller of a [Zynq](../fpga/README.md#four-more-controllers-and-a-known-answer) |
 | USB low speed, 1.5 Mbit/s: a mouse | `usb_mouse` | device | model of a computer's port that resets it, gives it an address, reads its descriptors and asks for movements, with the bit rate 1.5 % off either way and the answers due within 6.5 bits; sigrok `usb_request` |
 | USB low speed, single packets | `usb_ls_tx` | sender | sigrok `usb_packet` |
 | USB Power Delivery | `usb_pd` | both messages of an exchange | sigrok `usb_power_delivery` |

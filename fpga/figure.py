@@ -23,13 +23,15 @@ def cells():
     With no skew the data changes on the falling edge, half a period from the edges that sample it. Moved later, it
     comes close to the next edge, which should still read the new value (setup). Moved earlier, it comes close to the
     edge before, which should still read the old value (hold). Each side of the figure is one of the two.
+    The way out through the FPGA is longer for one pin than for the other. The file says by how much, and that is taken out.
     """
+    behind = next(float(l.split(":")[1]) for l in open(ROOT / "fpga/results/codec_spi_shmoo.csv") if l.startswith("# data pin behind"))
     for row in csv.reader(l for l in open(ROOT / "fpga/results/codec_spi_shmoo.csv") if l[0].isdigit()):
         mhz, skew, passed = float(row[0]), float(row[1]), int(row[2])
         half = 500 / mhz
         at = skew + half if skew < 0 else skew - half
-        if 0 <= at * (-1 if skew > 0 else 1) <= SPAN:
-            yield mhz, at, passed
+        if 0 <= at * (-1 if skew > 0 else 1) <= SPAN + abs(behind):
+            yield mhz, at + behind, passed
 
 
 def draw(name, c):

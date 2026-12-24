@@ -1,0 +1,11 @@
+# TUL PYNQ-Z2 with the protocol pins on the Zynq's own controllers (zynq.v): only the clock and the lights leave the FPGA.
+set_property PACKAGE_PIN H16 [get_ports {clk125}]
+set_property PACKAGE_PIN R14 [get_ports {led[0]}]
+set_property PACKAGE_PIN P14 [get_ports {led[1]}]
+set_property PACKAGE_PIN N16 [get_ports {led[2]}]
+set_property PACKAGE_PIN M14 [get_ports {led[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {clk125}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led[3]}]

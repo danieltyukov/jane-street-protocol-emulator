@@ -7,7 +7,10 @@ Usage: fpga/limits.py [file.bit]          the bitstream runs at 40 MHz, see fpga
 - Data: programs/spi_controller.s runs unchanged, and the skew register moves the data against the clock until a write is lost.
 - Select line: SELECT below makes the same write slowly, with the select line 50 ns before the first or 50 ns after the last
   rising clock edge, from where its skew register moves it.
-- The codec's answer: programs/spi_controller.s reads, while two more threads note when the clock and the answer change.
+- The codec's answer: programs/spi_controller.s reads, while two more threads note when the clock and the answer change. They
+  swap pins halfway, which takes out the difference between their timers.
+
+The pins' own delays are measured first and taken out of the four limits.
 """
 import sys
 import time
@@ -131,12 +134,13 @@ class Table:
             good += tuple(self.slow.read(VOLUME, 2)) == pair(i)
         return good
 
-    def answer(self, rate=250_000):
-        """Times in ns from a falling clock edge to the change of the codec's output that follows it."""
+    def answer(self, clock, data, rate=250_000):
+        """Times in ns from a falling clock edge to the change of the codec's output that follows it. `clock` and `data` are the
+        threads that note them."""
         self.slow.write(VOLUME, 0x55, 0x55)
         self.do(self.host.stop(0, 1, 2, 3))
         self.begin(link(source("spi_controller", MHZ, MOSI=MOSI, SCK=SCK, MISO=MISO, CS=CS, RATE=rate),
-                        (NOTE, dict(PIN=SCK, PLACE=0)), (NOTE, dict(PIN=MISO, PLACE=128))), 0, 1, 2)
+                        *[(NOTE, dict(PIN=SCK, PLACE=0) if t == clock else dict(PIN=MISO, PLACE=128)) for t in (1, 2)]), 0, 1, 2)
         self.slow.rate = None
         for t in (1, 2):
             self.do(self.host.send(t, 0))
@@ -146,12 +150,12 @@ class Table:
             self.do(self.host.poll())
             if time.time() > end:
                 raise TimeoutError("the edges were not noted")
-        clocks, answers = self.host.received[1][0], self.host.received[2][0]
+        clocks, answers = self.host.received[clock][0], self.host.received[data][0]
         if got[3:] != [0x55, 0x55] or clocks != 80 or answers < 2 or self.do(self.host.flags())["lost"]:
             raise RuntimeError(f"not a clean transfer: {got}, {clocks} and {answers} edges")
         falls = self.do(self.host.read(DMEM, clocks))[1::2]
         since = [min((t - f) % 2**32 for f in falls) * NS for t in self.do(self.host.read(DMEM + 128, answers))]
-        return [s for s in since if s < 1e9 / rate / 2]   # the others belong to the select line
+        return [s for s in since if s < 150]              # the others belong to the select line, which rises 200 ns after the last
 
 
 def last_good(trial, bad):
@@ -182,13 +186,19 @@ def main():
     if table.slow.read(0x4000) != [1]:
         raise RuntimeError("the codec does not answer")
     fast, half, gap = Spi(b, 8_000_000), 640, 512         # in units: half a clock period, and 50 ns
-    for name, sheet, trial, sign, room in (
-            ("data before the rising clock edge", 5, lambda u, n: table.data(fast, u, n), 1, half),
-            ("data after the rising clock edge", 5, lambda u, n: table.data(fast, u, n), -1, half),
-            ("select low before the first rising edge", 5, lambda u, n: table.select(u, n, True), 1, gap),
-            ("select low after the last rising edge", 10, lambda u, n: table.select(u, n, False), -1, gap)):
-        print(f"{name:41} {(room - sign * last_good(trial, sign * (room + 256))) * NS:6.2f} ns, data sheet {sheet} ns", flush=True)
-    times = [t for _ in range(5) for t in table.answer()]
+    clock, select, data = b.path(SCK)[0], b.path(CS), sum(b.path(MOSI)) / 2
+    table.slow.rate = None
+    print(f"behind the rising clock edge: data {data - clock:.2f} ns, select line {select[1] - clock:.2f} (falling) and {select[0] - clock:.2f} ns")
+    for name, sheet, trial, sign, room, late in (
+            ("data before the rising clock edge", 5, lambda u, n: table.data(fast, u, n), 1, half, data),
+            ("data after the rising clock edge", 5, lambda u, n: table.data(fast, u, n), -1, half, data),
+            ("select low before the first rising edge", 5, lambda u, n: table.select(u, n, True), 1, gap, select[1]),
+            ("select low after the last rising edge", 10, lambda u, n: table.select(u, n, False), -1, gap, select[0])):
+        limit = (room - sign * last_good(trial, sign * (room + 256))) * NS - sign * (late - clock)
+        print(f"{name:41} {limit:6.2f} ns, data sheet {sheet} ns", flush=True)
+    one, two = ([t for _ in range(3) for t in table.answer(*x)] for x in ((1, 2), (2, 1)))
+    apart = (sum(one) / len(one) - sum(two) / len(two)) / 2
+    times = [t - apart for t in one] + [t + apart for t in two]
     print(f"answer after the falling clock edge       {min(times):6.2f} to {max(times):.2f} ns, {len(times)} edges, not in the data sheet's table")
     table.slow.write(VOLUME, 0, 0)
     b.board.close()

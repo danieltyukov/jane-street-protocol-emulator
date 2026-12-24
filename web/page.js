@@ -357,10 +357,10 @@ function name() {
 // ---------------------------------------------------------------- the codec's map
 const map = { mhz: [], rows: new Map(), at: [8, 0], seen: new Map(), count: 0, total: 0 };      // seen: the trials uncovered so far, by clock rate
 async function loadMap() {
-  const text = await (await fetch(new URL("codec.csv", base))).text();
+  const text = await (await fetch(new URL("codec.csv", base))).text(), behind = Number(text.match(/behind the clock pin, ns: (\S+)/)?.[1] ?? 0);
   for (const line of text.split("\n")) {
     const [f, s, n] = line.split(",").map(Number); if (!line || !Number.isFinite(f)) continue;
-    if (!map.rows.has(f)) { map.rows.set(f, []); map.mhz.push(f); } map.rows.get(f).push([s, n]); map.total++;
+    if (!map.rows.has(f)) { map.rows.set(f, []); map.mhz.push(f); } map.rows.get(f).push([s + behind, n]); map.total++;
   }
   map.mhz.sort((a, b) => a - b); for (const [f, all] of map.rows) map.seen.set(f, new Uint8Array(all.length));
   uncover(8, 20); judge(8, 20);

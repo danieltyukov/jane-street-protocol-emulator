@@ -50,17 +50,24 @@ This is the SPI port of an audio codec, an ADAU1761, measured by the design on a
 It fails in a band about 3 ns wide around the clock edge, at every rate. The data sheet asks for 5 ns on each side. The whole figure
 is narrower than one clock of the design that measured it, so moving edges by whole clocks would show none of this.
 
-In three seconds the chip fills in the codec's timing table. The values are the extremes of 20 runs:
+In four seconds the chip fills in the codec's timing table. The values are the extremes of 20 runs on two builds of the FPGA:
 
 | SPI port of the codec | Measured | Data sheet |
 |---|---|---|
-| Data valid before the rising clock edge | -0.1 to 0.0 ns | at least 5 ns |
-| Data held after the rising clock edge | 1.5 to 1.6 ns | at least 5 ns |
-| Select line low before the first rising edge | 0.9 to 1.1 ns | at least 5 ns |
-| Select line low after the last rising edge | 1.2 ns | at least 10 ns |
-| Answer after the falling clock edge | 7.8 to 8.7 ns | not in its timing table |
+| Data valid before the rising clock edge | 1.9 to 3.0 ns | at least 5 ns |
+| Data held after the rising clock edge | -0.9 to 0.0 ns | at least 5 ns |
+| Select line low before the first rising edge | 1.8 to 2.5 ns | at least 5 ns |
+| Select line low after the last rising edge | -2.7 to -1.2 ns | at least 10 ns |
+| Answer after the falling clock edge | 5.6 to 7.8 ns | not in its timing table |
 
-Each value also holds the difference between two paths through the FPGA, a nanosecond or so.
+A negative time after the edge means that the line may change that long before the edge. The pins of the FPGA have different ways out,
+so each pin first times its own edges, and the differences are taken out.
+
+Nobody can say what the codec's true limits are, so the method was also tried where the answer is known. A CAN controller's registers say
+when in a bit it looks at the bus. The chip finds that moment from outside, by moving one edge until the controller reads the other value.
+It did so for 13 register settings, five times each, and was never more than 3.3 ns off. The controller is one of four in the processor side of the
+FPGA's own Zynq. The chip has also exchanged CAN frames, UART characters, I2C and SPI transfers with them, as controller and as target,
+and won and lost 100 arbitrations against the CAN controller. [How](../fpga/README.md#four-more-controllers-and-a-known-answer)
 
 The same codec has also been used for what it is made for. Two programs run at once, one on its SPI port and one on its I2S port, and the chip
 plays a tone, records it again and turns the volume down meanwhile. Told to play 3, 6, 12 and 18 dB softer, the codec comes back 3.1 to 3.4,
