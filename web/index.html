@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-mono@5/400.css">
 <style>
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --steel: light-dark(#dfe5e9, #18222b);
   --plate: light-dark(#f4f7f9, #212e39);
   --ink: light-dark(#14212c, #dfe8ee);
@@ -51,6 +51,7 @@ canvas { display: block; width: 100%; }
 #scale:active { cursor: grabbing; }
 .said-below { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 40px; margin-top: 8px; }
 .said-below > p { max-width: 44ch; min-height: 3em; }
+.switches button { min-width: 84px; }
 #how { min-height: 3em; }
 .picks { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 40px; margin-bottom: 14px; }
 fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; }
@@ -133,6 +134,7 @@ footer { padding: 90px 0 50px; color: var(--soft); }
   .die { height: 62vw; }
 }
 </style>
+<script>try { if (localStorage.shade === "dark") document.documentElement.style.colorScheme = "dark"; } catch {}</script>
 </head>
 <body>
 <main>
@@ -163,6 +165,7 @@ footer { padding: 90px 0 50px; color: var(--soft); }
     <p class="quiet" id="reading"></p>
   </div>
   <p class="quiet" id="block">Point at the layout to see what each part does.</p>
+  <p class="switches"><button id="move">Pause</button> <button id="shade">Dark</button></p>
 </div>
 
 <div class="night">

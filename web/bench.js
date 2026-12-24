@@ -160,7 +160,7 @@ $("in").onclick = () => zoom(.5, pointer ? pointer.t : undefined);
 $("out").onclick = () => zoom(2, pointer ? pointer.t : undefined);
 $("edge").onclick = () => { if (!shown) return; if (!pointer) first(); if (pointer) show(pointer.t - 900, pointer.t + 900); };
 new ResizeObserver(draw).observe($("scope"));
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+addEventListener("theme", draw);
 
 // -- running
 const WORD = /^-?(0x[0-9a-f]+|\d+)$/i;

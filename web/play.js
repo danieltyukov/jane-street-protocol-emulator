@@ -135,6 +135,6 @@ new IntersectionObserver((seen, watch) => { if (seen.some(s => s.isIntersecting)
 
 const redraw = () => { drawGame(performance.now()); follow(); drawDive(); drawBits(); };
 new ResizeObserver(redraw).observe(document.querySelector("main"));
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+addEventListener("theme", redraw);
 document.fonts.ready.then(redraw);
 }
