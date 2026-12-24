@@ -136,6 +136,8 @@ the storage that is unknown in that first clock, and one early look would spoil 
 | | At 60 MHz |
 |---|---|
 | Resolution of T | 65 ps |
+| Delay step in the finished layout, wires included | 0.15 ns at the fast corner, 0.23 typical, 0.36 slow |
+| Hundred edges spread over the clock, earliest to latest against the time asked for | 0.3 ns at the fast corner, 0.4 typical, 0.5 slow, in simulation with the layout's delays |
 | Instructions | 15 million a second per thread |
 | Distance between two actions of a thread, sustained | 4 clocks per instruction, one instruction per word with `send` |
 | Lead a program needs before the time of its action | 10 clocks |
