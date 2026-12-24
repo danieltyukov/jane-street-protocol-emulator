@@ -34,8 +34,10 @@ broken promise shows up as a wrong result.
 Agreement alone says little if the programs never reach the difficult situations. So 25 small mistakes are put into the
 design, one at a time, and the programs have to notice each: a comparison that ignores signs, a late limit one
 clock too short, a queue that does not wait when it is full, the wrong thread winning a shared pin, and so on. Five
-of them went unnoticed at first, and the generator was changed until they were caught. The last eight are not invented: seven are
+of them went unnoticed at first, and the generator was changed until they were caught. Eight are not invented: seven are
 defects this design had, and one is a repair that would not have been enough.
+
+The longest run so far is 6,000 programs, with more than a million pin edges. All agree.
 
 ## What the random programs cannot see
 
@@ -116,6 +118,8 @@ Some of the defects these methods exposed, all of them fixed:
   pin 0. Only the chip tests that calibrate first and then receive could notice.
 - The reference model lost an input edge that arrived in the very clock in which its thread stopped, and the chip did not. One
   of 300 random programs did that.
+- On the FPGA, at 40 MHz, `programs/i2c_controller.s` read and wrote the right data and still raised the `late` flag: two of its data
+  edges came up to 14 clocks after their time. The bus allows that, so no data was wrong. The program now leaves more room.
 - The first S/PDIF program could not prepare its samples in time on one thread. The `late` flag said so before any
   decoder did. It now uses two threads.
 

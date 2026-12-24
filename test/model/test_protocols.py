@@ -83,6 +83,10 @@ def test_i2c(stretch):
     run(buses.i2c, stretch)
 
 
+def test_i2c_at_the_clock_of_the_fpga():
+    run(buses.i2c, clock=40)
+
+
 def test_i2c_nobody_home():
     run(buses.i2c_nobody_home)
 

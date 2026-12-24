@@ -127,7 +127,7 @@ BENCHES = [("placer", 220, "DUTY=42"), ("placer", 220, "DUTY=67"), ("placer", 15
            ("timer", 436, "PULSE=0"), ("timer", 436, "PULSE=1"), ("timer", 300, "PULSE=0"), ("timer", 671, "PULSE=0")]
 
 # Short tests of the pins, the host port and what the random programs cannot judge, before the many minutes of all.
-QUICK = "'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|answer|promise/case=[0-4]$'"
+QUICK = "'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|answer|promise/case=[0-4]'"
 
 
 def tail(text):

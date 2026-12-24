@@ -2,7 +2,8 @@
 
 The same RTL runs on a PYNQ-Z2 (Zynq-7020), built with open tools. The delay lines are made of one lookup table per
 step, 0.45 ns, instead of the chip's delay cells, and calibrate the same way. The clock is 40 MHz: the FPGA's logic
-is slower than the chip's, and the programs only need another `.clock`.
+is slower than the chip's. A program is moved to it by changing its `.clock` line. That is enough for 118 of the 149
+protocol tests on the reference model. The others are written for 60 MHz, such as Ethernet and SPI at 15 MHz.
 
 | File | What it is |
 |---|---|
@@ -34,18 +35,20 @@ test.
 </picture>
 
 White gaps next to the clock edge were not tested. This is one codec at room temperature, and no reason to ignore its
-data sheet. The map was taken with an earlier build whose pin hardware is the same. With the final build `margins.py`
-found limits inside the same band at 6 to 10 MHz: at most 0.9 ns before the edge and 0.7 to 1.9 ns after it.
+data sheet. An earlier build of the FPGA gave the same map except for 35 of the 6,656 points, all of them at the edges of the band.
+`margins.py`, which looks for the limits in finer steps, found them between 6 and 10 MHz at most 0.4 ns before the edge and
+1.5 to 2.7 ns after it. Three runs in a row agreed to within 0.1 ns.
 
-**A mistimed write can go anywhere.** Its address is as likely to be misread as its data. In a second run of the map with the
-final build the codec fell silent at 5.8 MHz, on every register and at every rate, and stayed so until its power was removed. That run is not
-used here. Expect the same from other devices, and test on one that may be switched off.
+**A mistimed write can go anywhere.** Its address is as likely to be misread as its data. In a second run of the map the
+codec stopped answering over SPI at 5.8 MHz, and that run is not used here. It was back in its I2C mode with stray values in
+many registers, and ignored its select line until register 0x403D was cleared over I2C. Expect the same from other devices,
+and test on one that may be switched off.
 
 **The absolute position** of the band includes the difference between the two pins' paths through the FPGA, which the
 calibration does not see: a nanosecond or so. Its width does not depend on that.
 
-**The calibration** on all eight pins gives 52 to 54 input steps and 53 to 57 output steps per clock, and finds that the
-clock is high for 42 to 43 % of its period inside the FPGA. The worst edge is 1 to 2 ns away from the fitted line,
+**The calibration** on all eight pins gives 60 to 61 input steps and 52 to 57 output steps per clock, and finds that the
+clock is high for 41 to 43 % of its period inside the FPGA. The worst edge is 1 to 2 ns away from the fitted line,
 because the wires between lookup tables differ in length from step to step. On the chip the extracted wires give
 0.14 ns.
 

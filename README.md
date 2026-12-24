@@ -71,7 +71,7 @@ single clocks are visible, and shift a pin's edges until the device misreads. `m
 |---|---|
 | RTL | complete, 718,000 um2 of cells, 59 % of the die, two SRAM macros |
 | Clock | 60 MHz |
-| Tests | 481 on the reference model, 86 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 482 on the reference model, 86 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 | Layout | in progress |
 

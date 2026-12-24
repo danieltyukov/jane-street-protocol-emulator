@@ -26,7 +26,7 @@ high:   adv  0.7us               ; SCL may be high already, so look at its level
         pin  SDA, 0
         adv  0.7us
         pin  SCL, 0
-        adv  0.4us
+        adv  0.8us
 data:   shl  r4, r0, 1           ; eight data bits and the acknowledge slot
         or   r4, r4, 1
         and  r1, r0, 0x400
@@ -38,12 +38,12 @@ data:   shl  r4, r0, 1           ; eight data bits and the acknowledge slot
 shift:  li   r3, 9
 bit:    shr  r5, r4, 7
         pin  SDA, r5             ; bit 8 of the shift register is now at SDA's place
-        adv  0.9us
+        adv  0.5us
         pin  SCL, SCL
         edge r6, rise, r7, stuck ; the target may hold SCL: go on from when it really rose
         recv 1
         pin  SCL, 0              ; queued now, while the sample is still to come
-        adv  0.4us
+        adv  0.8us
         get  r6
         shl  r4, r4, 1
         or   r4, r4, r6

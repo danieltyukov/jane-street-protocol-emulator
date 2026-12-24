@@ -47,8 +47,8 @@ async def margins(bench, setup, hold):
     return [x / w.units(1) for x in limits]
 
 
-async def i2c(bench, stretch=0.0):
-    w = await bench.open(program("i2c_controller"), modes={0: "od", 1: "od"})
+async def i2c(bench, stretch=0.0, clock=60):
+    w = await bench.open(program("i2c_controller", clock=clock), modes={0: "od", 1: "od"})
     dev = I2cTarget(w, stretch=stretch)
     w.send(I2C)
     await w.play(1.2e-3 + 2 * len(I2C) * w.latency, until=lambda: len(w.words[0]) == len(I2C))
