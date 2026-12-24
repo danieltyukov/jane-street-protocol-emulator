@@ -229,6 +229,7 @@ function tick(now) {
   if (show.flight || show.grow !== null || show.on && show.seen) requestAnimationFrame(tick); else show.ticking = false;
 }
 function fly(slowly) {
+  if (!chip) return;                                      // it will start in the right place
   const to = aim();
   if (still.matches || !slowly) { show.flight = null; Object.assign(eye, to); return drawDie(); }
   show.flight = { from: { ...eye }, to, start: performance.now(), time: 1500 }; wake();
