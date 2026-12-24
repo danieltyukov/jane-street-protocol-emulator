@@ -10,7 +10,8 @@ while IFS='|' read -r name file edit; do
   cmp -s "src/$file" "$O/src/$file" && { echo "FAIL edit no longer applies: $name"; rc=1; continue; }
   if out=$(python3 test/lockstep/run.py --src "$O/src" --seeds "${SEEDS:-24}" --detailed 0 --jobs "${JOBS:-5}" 2>&1); then
     echo "FAIL not caught: $name"; rc=1
-  else echo "caught by $(grep -c '^seed' <<< "$out") programs: $name"; fi
+  elif n=$(grep -c '^seed' <<< "$out"); then echo "caught by $n programs: $name"
+  else echo "FAIL the run itself failed: $name"; rc=1; fi
 done <<'LIST'
 signed comparison ignores the signs|vn_core.v|s/lt = differ\[31\] ? x_a\[31\] : ltu/lt = ltu/
 sar fills with zeros|vn_core.v|s/(fn == 3'd7) & x_a\[31\]/1'b0/
@@ -22,8 +23,13 @@ stuffing counts ones instead of equal bits|vn_core.v|s/run_n = stuff\[4\] ?/run_
 a mail word is not marked as taken|project.v|s/if (mail_take) mail_v\[x_t\] <= 1'b0;//
 push does not wait for room|project.v|s/.push_full(out_n\[2\])/.push_full(1'b0)/
 skew without its sign|vn_pins.v|s/{{2{skew\[11\*p+10\]}}, skew/{2'b00, skew/
-the later thread wins a shared pin|vn_pins.v|s/for (n = 0; n < 4; n = n + 1) begin/for (n = 3; n >= 0; n = n - 1) begin/
+the later thread wins a shared pin|vn_pins.v|s/for (m = 0; m < n; m = m + 1)/for (m = n + 1; m < 4; m = m + 1)/
 clock recovery corrects by half as much|vn_rx.v|s/err >>> (follow - 3'd1)/err >>> follow/
+an edge that comes while the thread reads its queue is seen a turn late|vn_rx.v|s/next_edge_v = used != 3'd0 || take;/next_edge_v = used != 3'd0;/
+a setting that is used at once is said to settle|vn_core.v|s/vn_store #(.W(7))  u_timed/vn_store #(.W(7), .SETTLE(1)) u_timed/
+T is read a clock too early|vn_core.v|s/T_t <= 2'd1;/T_t <= 2'd2;/
 sample taken on the clock before|project.v|s/pins5 = seen\[47:40\]/pins5 = seen[39:32]/
+a word whose last bits fall just short of a stuffed one never ends|vn_core.v|s/bit_end = park || (\(.*\) \&\& !parks);/bit_end = \1 \&\& (park || !parks);/
+an action that waited too long looks punctual again with a skew|vn_pins.v|s/{~soon\[4\], soon\[3:0\]}/now[4:0]/
 LIST
 exit $rc

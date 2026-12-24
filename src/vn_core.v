@@ -3,6 +3,7 @@
 //
 // A thread executes when now[1:0] is its number. The three clocks before that fetch the word, latch it and
 // read the registers, so an instruction has finished before the same thread's next one starts.
+// All that only the thread itself changes is read in that third clock too: T, its settings and the state of its bits.
 // An instruction that cannot finish leaves the program counter alone and runs again in its next slot.
 // `send`, `recv` and `both` use this to work on one bit per slot.
 `default_nettype none
@@ -10,6 +11,7 @@ module vn_core #(parameter integer LEAD = 10) (
     input  wire         clk,
     input  wire         rst_n,
     input  wire [23:0]  now,
+    input  wire [23:0]  view,           // now - 4
     // program memory: address now, word one clock later
     output wire [8:0]   imem_addr,
     output wire         imem_busy,      // the fetching thread runs, so the host has to wait
@@ -39,24 +41,26 @@ module vn_core #(parameter integer LEAD = 10) (
     input  wire [3:0]   act_empty,
     // receive side
     output wire         rx_start,
-    output wire [31:0]  rx_time,
+    output wire [31:0]  rx_first,       // time of the first sample, minus `view` as it is in the next clock
     output wire [5:0]   rx_count,
     input  wire [3:0]   rx_busy,
     output wire         rx_only,
     output wire         rx_msb,         // first bit received is the most significant
-    input  wire [31:0]  rx_data,        // of the thread in execute, like everything up to rx_msb_was
-    input  wire [31:0]  rx_next,        // time of the sample that would follow the last one
+    output wire [1:0]   rx_thread,      // the thread in execute, whose receiver is asked for the following
+    input  wire [31:0]  rx_data,
+    input  wire [31:0]  rx_left,        // time of the sample that would follow the last one, minus `view`
     input  wire         rx_moves,       // `get` sets T: recv with bit stuffing or clock recovery
     input  wire [4:0]   rx_got,
     input  wire         rx_msb_was,
     output reg  [3:0]   set_timed,      // pulses: these settings were written
     output reg  [3:0]   set_stuff,
     output wire [31:0]  cursor,         // T
-    input  wire         edge_v,
-    input  wire         edge_level,
-    input  wire [31:0]  edge_time,
+    output wire [1:0]   rd_thread,      // the thread that executes in the next clock, for the edge below
+    input  wire         next_edge_v,    // its oldest edge, as it will be then
+    input  wire         next_edge_level,
+    input  wire [31:0]  next_edge_time,
     output wire         edge_pop,
-    input  wire [7:0]   pins,           // levels at clock now - SEEN
+    input  wire [7:0]   pins,           // levels at clock now - 5
     // settings used elsewhere
     output wire [95:0]  s_period,
     output wire [31:0]  s_data,
@@ -81,7 +85,6 @@ module vn_core #(parameter integer LEAD = 10) (
   localparam [4:0] HALT = 0, ALU = 1, ALUI = 2, LI = 3, LIH = 4, BR = 5, JAL = 6, JR = 7, LD = 8, ST = 9,
       ADV = 10, ADVR = 11, SYNC = 12, TIME = 13, WAIT = 14, PIN = 15, PINR = 16, EDGE = 17, IN = 18,
       CFG = 19, CFGI = 20, SEND = 21, RECV = 22, BOTH = 23, GET = 24, PUSH = 25, POP = 26, SIGNAL = 27, WFS = 28;
-  localparam [23:0] SEEN = 24'd5;
 
   // ---- state per thread
   reg [8:0]  pc     [0:3];
@@ -95,8 +98,19 @@ module vn_core #(parameter integer LEAD = 10) (
   wire [127:0]  t_cur, c_poly;
   wire [7:0]    c_feed;
 
+  // ---- whose turn it is: now[1:0] and its neighbours, each in a register because they select so much
+  reg [1:0] f_t, r_t, t;                       // the threads that fetch, read and execute
+  reg [1:0] T_t;                               // equal to r_t and used only for T, which goes on through an adder
+  reg [1:0] rx_t;                              // equal to t and used only for the words from the receivers
+  reg [3:0] me;                                // the one that executes, one bit each
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin f_t <= 2'd3; r_t <= 2'd1; T_t <= 2'd1; t <= 2'd0; rx_t <= 2'd0; me <= 4'd1; end
+    else        begin f_t <= f_t + 2'd1; r_t <= r_t + 2'd1; T_t <= T_t + 2'd1; t <= t + 2'd1; rx_t <= rx_t + 2'd1; me <= {me[2:0], me[3]}; end
+  assign rd_thread = r_t;
+  assign ex_thread = t;
+  assign rx_thread = rx_t;
+
   // ---- fetch, latch, read
-  wire [1:0] f_t = now[1:0] - 2'd1, r_t = now[1:0] + 2'd1;
   assign imem_addr = pc[f_t];
   assign imem_busy = running[f_t];
   reg  [31:0] ir, x_ir, x_a, x_b;
@@ -110,17 +124,62 @@ module vn_core #(parameter integer LEAD = 10) (
       x_b  <= regs[32*{r_t, ir[20:18]}+:32];
     end
 
+  // The settings of the thread that executes next, and how far its T lies ahead of its slot or, for the instructions that
+  // look back, behind it. `in` and `edge` look at the pins as they were five clocks before their slot.
+  wire [31:0] r_T      = t_cur[32*T_t+:32];
+  wire        r_look   = (ir[31:27] == IN) || (ir[31:27] == EDGE);
+  wire [23:0] r_period = s_period[24*r_t+:24];
+  wire [2:0]  r_code   = s_code[3*r_t+:3];
+  wire [5:0]  r_n      = step[r_t];
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [20:0] r_highs  = {1'b0, s_high0[20*r_t+:20]} + {1'b0, s_high1[20*r_t+:20]};
+  /* verilator lint_on UNUSEDSIGNAL */
+  reg  [31:0] T, ahead, ago;
+  reg  [23:0] period, mid;                     // mid: where in a bit the sample lies
+  /* verilator lint_off UNUSEDSIGNAL */        // bit 3 is spare
+  reg  [7:0]  data;
+  /* verilator lint_on UNUSEDSIGNAL */
+  reg  [5:0]  sck, n;                          // n: bits done by a running send, recv or both
+  reg  [4:0]  index;                           // the bit of the word that is next
+  reg         over, final_bit;                 // all bits are done; this one is the last
+  reg  [4:0]  stuff;
+  reg  [3:0]  run_was;
+  reg  [2:0]  code;
+  reg         last_was, level_was, past_was;
+  reg         edge_v, edge_level;
+  reg  [31:0] edge_time;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin
+      T <= 32'd0; ahead <= 32'd0; ago <= 32'd0; period <= 24'd0; mid <= 24'd0; data <= 8'd0; sck <= 6'd0; stuff <= 5'd0;
+      code <= 3'd0; n <= 6'd0; index <= 5'd0; over <= 1'b0; final_bit <= 1'b0; run_was <= 4'd0; last_was <= 1'b1; level_was <= 1'b1; past_was <= 1'b1;
+      edge_v <= 1'b0; edge_level <= 1'b0; edge_time <= 32'd0;
+    end else begin
+      T      <= r_T;
+      ahead  <= {r_T[31:8] + ~now, r_T[7:0]};                       // T - (now + 1)
+      ago    <= {r_look ? view : now + 24'd1, 8'd0} - r_T;          // view is five clocks before the slot
+      period <= r_period;
+      code   <= r_code;
+      mid    <= (r_code == 3'd2) ? {1'b0, r_period[23:1]} + {2'd0, r_period[23:2]}
+              : (r_code == 3'd3) ? {4'd0, r_highs[20:1]} : {1'b0, r_period[23:1]};
+      data   <= s_data[8*r_t+:8];
+      sck    <= s_clock[6*r_t+:6];
+      stuff  <= s_stuff[5*r_t+:5];
+      n         <= r_n;
+      index     <= ir[6] ? ir[4:0] - 5'd1 - r_n[4:0] : r_n[4:0];
+      over      <= r_n == ir[5:0];
+      final_bit <= r_n + 6'd1 == ir[5:0];
+      {run_was, last_was, level_was, past_was} <= {run[r_t], last[r_t], level[r_t], past[r_t]};
+      {edge_v, edge_level, edge_time} <= {next_edge_v, next_edge_level, next_edge_time};
+    end
+
   // ---- execute
-  wire [1:0]  t   = now[1:0];
   reg  [3:0]  fetched;                         // the word in execute belongs to this run of the thread
-  wire        on  = running[t] && fetched[t];
+  wire        on  = (running & fetched & me) != 4'd0;
   wire [4:0]  op  = x_ir[31:27];
   wire [2:0]  rd  = x_ir[26:24], rb = x_ir[20:18];
   wire [17:0] imm = x_ir[17:0];
   wire [31:0] simm = {{14{imm[17]}}, imm};
-  wire [31:0] T   = t_cur[32*t+:32];
   wire [31:0] now32 = {now, 8'd0};
-  assign ex_thread = t;
 
   // arithmetic and conditions: one adder and one shifter
   wire        is_alu = (op == ALU) || (op == ALUI), is_br = (op == BR), is_get = (op == GET);
@@ -163,17 +222,15 @@ module vn_core #(parameter integer LEAD = 10) (
     default: alu = sum[31:0];
   endcase
 
-  // time: how far T lies ahead of the present, and T moved on by what the instruction asks for
-  wire [31:0] ahead   = {T[31:8] - now, T[7:0]};
-  wire        is_past = past[t] || ahead[31] || (ahead == 32'd0);
+  // time: T moved on by what the instruction asks for
+  wire        is_past = past_was || ahead[31] || (ahead == 32'd0);
   wire        behind_lead = ahead[31] || (ahead[30:18] == 13'd0 && ahead[17:0] < imm);
   wire        bits    = (op == SEND) || (op == BOTH) || (op == RECV);
-  wire [23:0] period  = s_period[24*t+:24];
-  wire [31:0] by      = bits ? {8'd0, period} : (op == ADV) ? {5'd0, x_ir[26:0]} : (op == WAIT) ? simm : x_a;
+  wire [31:0] by      = bits ? {8'd0, period} : (op == ADV) ? {5'd0, x_ir[26:0]} : x_a;
   wire [31:0] moved   = T + by;
   /* verilator lint_off UNUSEDSIGNAL */
-  wire [31:0] since   = {now - ((op == EDGE) ? SEEN : 24'd0), 8'd0} - moved;
-  wire [31:0] e_diff  = edge_time - T, e_left = edge_time - moved;
+  wire [31:0] since   = ago - ((op == WAIT) ? simm : x_a);
+  wire [31:0] e_diff  = edge_time - T, e_left = edge_time - (T + x_a);
   /* verilator lint_on UNUSEDSIGNAL */
   wire        reached = !since[31];
   // An edge more than a clock before T is dropped, one in every slot, and `edge` does not decide while there is one.
@@ -183,35 +240,22 @@ module vn_core #(parameter integer LEAD = 10) (
   wire        e_none  = !stale && !e_in && reached;
 
   // bit engine, one bit per slot
-  /* verilator lint_off UNUSEDSIGNAL */  // bit 3 is spare
-  wire [7:0]  data   = s_data[8*t+:8];
-  /* verilator lint_on UNUSEDSIGNAL */
-  wire [5:0]  sck    = s_clock[6*t+:6];
-  wire [2:0]  code   = s_code[3*t+:3];
-  wire [4:0]  stuff  = s_stuff[5*t+:5];
-  wire [5:0]  count  = imm[5:0], n = step[t];
+  wire [5:0]  count  = imm[5:0];
   wire        msb    = imm[6];
   wire        tx = (op == SEND) || (op == BOTH), rx = (op == RECV) || (op == BOTH);
-  wire        owed  = tx && (stuff[3:0] != 4'd0) && (run[t] >= stuff[3:0]);
-  wire        over  = n == count;                            // only a stuffed bit or the clock's return is left
-  wire        park  = over && !owed;
-  wire [4:0]  index = msb ? count[4:0] - 5'd1 - n[4:0] : n[4:0];
-  wire        b     = owed ? (stuff[4] & ~last[t]) : x_a[index];
-  wire [3:0]  run_n = stuff[4] ? ((b == last[t]) ? run[t] + 4'd1 : 4'd1) : (b ? run[t] + 4'd1 : 4'd0);
+  wire        owed  = tx && (stuff[3:0] != 4'd0) && (run_was >= stuff[3:0]);
+  wire        park  = over && !owed;                         // only the clock's return is left
+  wire        b     = owed ? (stuff[4] & ~last_was) : x_a[index];
+  wire [3:0]  run_n = stuff[4] ? ((b == last_was) ? run_was + 4'd1 : 4'd1) : (b ? run_was + 4'd1 : 4'd0);
   wire        owes  = tx && (stuff[3:0] != 4'd0) && (run_n >= stuff[3:0]);
-  wire        lvl_n = (code == 3'd1) ? level[t] ^ ~b : b;
+  wire        lvl_n = (code == 3'd1) ? level_was ^ ~b : b;
   wire        first = (code == 3'd2) ? ~b : (code == 3'd3) ? 1'b1 : lvl_n;
   wire [5:0]  n_n   = (owed || over) ? n : n + 6'd1;
   wire        parks = tx && sck[3] && !sck[5];               // this clock ends a word in its active half
   wire        rx_wait = rx && (n == 6'd0) && rx_busy[t];
   wire        bit_ok  = !rx_wait && !(tx && act_full[t]);
-  wire        bit_end = (n_n == count) && !owes && (park || !parks);
+  wire        bit_end = park || ((over || (final_bit && !owed)) && !owes && !parks);
   wire [7:0]  m_data = 8'd1 << data[2:0], m_not = data[7] ? 8'd1 << data[6:4] : 8'd0, m_sck = sck[3] ? 8'd1 << sck[2:0] : 8'd0;
-  wire [31:0] half   = {9'd0, period[23:1]};
-  /* verilator lint_off UNUSEDSIGNAL */
-  wire [20:0] highs  = {1'b0, s_high0[20*t+:20]} + {1'b0, s_high1[20*t+:20]};
-  /* verilator lint_on UNUSEDSIGNAL */
-  wire [31:0] mid    = (code == 3'd2) ? half + {10'd0, period[23:2]} : (code == 3'd3) ? {12'd0, highs[20:1]} : half;
 
   // pin actions
   wire        is_pin = (op == PIN) || (op == PINR);
@@ -226,7 +270,7 @@ module vn_core #(parameter integer LEAD = 10) (
   assign act_bit   = b;
 
   assign rx_start  = on && rx && bit_ok && (n == 6'd0);
-  assign rx_time   = T + mid;
+  assign rx_first  = ahead + {8'd0, mid} + 32'h300;
   assign rx_count  = count;
   assign rx_only   = op == RECV;
   assign rx_msb    = msb;
@@ -238,7 +282,7 @@ module vn_core #(parameter integer LEAD = 10) (
   wire set_wait = ((c_i <= 5'd2) || (c_i >= 5'd4 && c_i <= 5'd7)) && !(act_empty[t] && !rx_busy[t])
                || (c_i == 5'd3 || c_i >= 5'd8) && rx_busy[t];
 
-  wire [23:0] age = 24'd0 - SEEN - ahead[31:8] - {23'd0, |ahead[7:0]};    // clocks since `in`'s moment was seen
+  wire [23:0] age = ago[31:8];                               // clocks since `in`'s moment was seen
 
   // does the instruction finish in this slot?
   reg ok;
@@ -271,7 +315,7 @@ module vn_core #(parameter integer LEAD = 10) (
       TIME:    begin t_n = x_a; t_we = go && (imm[1:0] == 2'd2); end
       EDGE:    begin t_n = edge_time; t_we = go && e_hit; end
       SEND, RECV, BOTH: begin t_n = moved; t_we = on && bit_ok && !park; end
-      GET:     begin t_n = rx_next - mid; t_we = go && rx_moves; end      // start of the bit after the last one
+      GET:     begin t_n = {view, 8'd0} + rx_left - {8'd0, mid}; t_we = go && rx_moves; end      // start of the bit after the last one
       default: begin t_n = T; t_we = 1'b0; end
     endcase
   end
@@ -297,7 +341,7 @@ module vn_core #(parameter integer LEAD = 10) (
   end
 
   // `in` waits for its moment; the level is taken from a short history because slots are four clocks apart
-  reg  [31:0] hist;                              // pins at now - SEEN - 1 .. - 4
+  reg  [31:0] hist;                              // pins at now - 6 .. now - 9
   assign      in_level = (age == 24'd0) ? pins : (age == 24'd1) ? hist[7:0] : (age == 24'd2) ? hist[15:8]
                        : (age == 24'd3) ? hist[23:16] : hist[31:24];
   always @(posedge clk or negedge rst_n) if (!rst_n) hist <= 32'd0; else hist <= {hist[23:0], pins};
@@ -328,24 +372,23 @@ module vn_core #(parameter integer LEAD = 10) (
     if (!rst_n) begin w_v <= 1'b0; w_q <= 32'd0; end
     else        begin w_v <= w_en; w_q <= w_d; end
   always @(posedge clk) r_h <= r_d;
-  vn_store #(.WORDS(32), .W(32)) u_regs (.clk(clk), .rst_n(rst_n), .we((w_v || ld_v) ? 32'd1 << ld_r : 32'd0), .d(r_d), .held(r_h), .q(regs));
+  vn_store #(.WORDS(32), .W(32), .SETTLE(1)) u_regs (.clk(clk), .rst_n(rst_n), .we((w_v || ld_v) ? 32'd1 << ld_r : 32'd0), .d(r_d), .held(r_h), .q(regs));
 
-  wire [3:0]  me = 4'd1 << t;
   wire [11:0] set = go && is_set && c_i < 5'd12 ? 12'd1 << c_i[3:0] : 12'd0;
   reg  [31:0] t_h, c_h;
   always @(posedge clk) begin t_h <= t_n; c_h <= c_v; end
-  vn_store #(.W(32)) u_time   (.clk(clk), .rst_n(rst_n), .we(on && t_we ? me : 4'd0), .d(t_n), .held(t_h), .q(t_cur));
-  vn_store #(.W(24)) u_period (.clk(clk), .rst_n(rst_n), .we(set[0]  ? me : 4'd0), .d(c_v[23:0]), .held(c_h[23:0]), .q(s_period));
-  vn_store #(.W(8))  u_data   (.clk(clk), .rst_n(rst_n), .we(set[1]  ? me : 4'd0), .d(c_v[7:0]),  .held(c_h[7:0]),  .q(s_data));
-  vn_store #(.W(6))  u_clock  (.clk(clk), .rst_n(rst_n), .we(set[2]  ? me : 4'd0), .d(c_v[5:0]),  .held(c_h[5:0]),  .q(s_clock));
+  vn_store #(.W(32), .SETTLE(1)) u_time   (.clk(clk), .rst_n(rst_n), .we(on && t_we ? me : 4'd0), .d(t_n), .held(t_h), .q(t_cur));
+  vn_store #(.W(24), .SETTLE(1)) u_period (.clk(clk), .rst_n(rst_n), .we(set[0]  ? me : 4'd0), .d(c_v[23:0]), .held(c_h[23:0]), .q(s_period));
+  vn_store #(.W(8), .SETTLE(1))  u_data   (.clk(clk), .rst_n(rst_n), .we(set[1]  ? me : 4'd0), .d(c_v[7:0]),  .held(c_h[7:0]),  .q(s_data));
+  vn_store #(.W(6), .SETTLE(1))  u_clock  (.clk(clk), .rst_n(rst_n), .we(set[2]  ? me : 4'd0), .d(c_v[5:0]),  .held(c_h[5:0]),  .q(s_clock));
   vn_store #(.W(7))  u_timed  (.clk(clk), .rst_n(rst_n), .we(set[3]  ? me : 4'd0), .d(c_v[6:0]),  .held(c_h[6:0]),  .q(s_timed));
-  vn_store #(.W(3))  u_code   (.clk(clk), .rst_n(rst_n), .we(set[4]  ? me : 4'd0), .d(c_v[2:0]),  .held(c_h[2:0]),  .q(s_code));
-  vn_store #(.W(20)) u_high0  (.clk(clk), .rst_n(rst_n), .we(set[5]  ? me : 4'd0), .d(c_v[19:0]), .held(c_h[19:0]), .q(s_high0));
-  vn_store #(.W(20)) u_high1  (.clk(clk), .rst_n(rst_n), .we(set[6]  ? me : 4'd0), .d(c_v[19:0]), .held(c_h[19:0]), .q(s_high1));
-  vn_store #(.W(5))  u_stuff  (.clk(clk), .rst_n(rst_n), .we(set[7]  ? me : 4'd0), .d(c_v[4:0]),  .held(c_h[4:0]),  .q(s_stuff));
-  vn_store #(.W(32)) u_poly   (.clk(clk), .rst_n(rst_n), .we(set[8]  ? me : 4'd0), .d(c_v),       .held(c_h),       .q(c_poly));
-  vn_store #(.W(2))  u_feed   (.clk(clk), .rst_n(rst_n), .we(set[10] ? me : 4'd0), .d(c_v[1:0]),  .held(c_h[1:0]),  .q(c_feed));
-  vn_store #(.W(3))  u_follow (.clk(clk), .rst_n(rst_n), .we(set[11] ? me : 4'd0), .d(c_v[2:0]),  .held(c_h[2:0]),  .q(s_follow));
+  vn_store #(.W(3), .SETTLE(1))  u_code   (.clk(clk), .rst_n(rst_n), .we(set[4]  ? me : 4'd0), .d(c_v[2:0]),  .held(c_h[2:0]),  .q(s_code));
+  vn_store #(.W(20), .SETTLE(1)) u_high0  (.clk(clk), .rst_n(rst_n), .we(set[5]  ? me : 4'd0), .d(c_v[19:0]), .held(c_h[19:0]), .q(s_high0));
+  vn_store #(.W(20), .SETTLE(1)) u_high1  (.clk(clk), .rst_n(rst_n), .we(set[6]  ? me : 4'd0), .d(c_v[19:0]), .held(c_h[19:0]), .q(s_high1));
+  vn_store #(.W(5), .SETTLE(1))  u_stuff  (.clk(clk), .rst_n(rst_n), .we(set[7]  ? me : 4'd0), .d(c_v[4:0]),  .held(c_h[4:0]),  .q(s_stuff));
+  vn_store #(.W(32), .SETTLE(1)) u_poly   (.clk(clk), .rst_n(rst_n), .we(set[8]  ? me : 4'd0), .d(c_v),       .held(c_h),       .q(c_poly));
+  vn_store #(.W(2), .SETTLE(1))  u_feed   (.clk(clk), .rst_n(rst_n), .we(set[10] ? me : 4'd0), .d(c_v[1:0]),  .held(c_h[1:0]),  .q(c_feed));
+  vn_store #(.W(3), .SETTLE(1))  u_follow (.clk(clk), .rst_n(rst_n), .we(set[11] ? me : 4'd0), .d(c_v[2:0]),  .held(c_h[2:0]),  .q(s_follow));
   integer i;
 
   function [31:0] crc_next(input [31:0] c, input [31:0] poly, input d);

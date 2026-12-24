@@ -40,7 +40,7 @@ class Thread:
         self.n, self.run, self.last, self.level = 0, 0, 1, 1                      # sending
         self.next, self.todo, self.got, self.data, self.moves = 0, 0, 0, 0, False    # sampling
         self.rx_run, self.rx_last, self.rx_line, self.plan = 0, 1, 1, 0
-        self.muted, self.popped, self.started = -1, -1, -1                         # clocks
+        self.muted, self.popped, self.started, self.halted = -1, -1, -1, -1        # clocks
         self.msb, self.was_full = 0, -1
         self.seen_edge = (-1, 0, 1)                      # last edge of its timer: (clock, time, level)
         self.was = (-1, 0, 0)                            # sampler before the latest change: (clock, next, todo)
@@ -316,7 +316,7 @@ class World:
             if t.was_full == self.cycle:                 # it arrived together with `cfg timed`, at a full queue
                 t.flags.add("lost")
             return
-        if t.cfg[3] >> 3 & 1 and t.running:
+        if t.cfg[3] >> 3 & 1 and (t.running or t.halted == self.cycle - 1):     # it still ran when the edge came in
             if len(t.edges) >= DEPTH:
                 t.flags.add("lost")
             else:
@@ -329,10 +329,10 @@ class World:
             if -t.cfg[0] <= d < 0:
                 early = d + half
                 err = (early if early < 0 else d) + quarter if man else early
-                self.at(self.now + UNITS, self._pull, t, err >> (follow - 1), phase=PULL)
+                self.at(self.now + 2 * UNITS, self._pull, t, err >> (follow - 1), phase=PULL)
 
     def _pull(self, t, by):
-        if t.started != self.cycle:                      # a new start in the same clock wins
+        if t.started < self.cycle - 1:                   # a new start in the same clock or the one before wins
             t.sampler(self.cycle, next=t.next + by)
             if t.todo:
                 self._plan(t, self.cycle + 1)
@@ -560,7 +560,7 @@ class World:
                 return None
             t.event = False
         else:
-            t.running = False
+            t.running, t.halted = False, self.cycle
             if name != "halt":
                 t.flags.add("fault")
         return nxt

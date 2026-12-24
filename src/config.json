@@ -1,5 +1,5 @@
 {
-  "PL_TARGET_DENSITY_PCT": 62,
+  "PL_TARGET_DENSITY_PCT": 64,
   "CLOCK_PERIOD": 16.667,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
@@ -107,7 +107,19 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "PDN_VSPACING": 3.52,
   "PDN_VOFFSET": 6.15,
-  "SYNTH_STRATEGY": "DEFAULT",
+  "SYNTH_STRATEGY": "AREA 2",
+  "RSZ_CORNERS": ["nom_slow_1p08V_125C", "nom_fast_1p32V_m40C"],
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 1.0,
+  "RUN_POST_GRT_RESIZER_TIMING": 1,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.0,
   "GRT_ADJUSTMENT": 0.1,
+  "LAYERS_RC": {
+    "*": {
+      "Metal2": {"res": 0.000515, "cap": 0.000148},
+      "Metal3": {"res": 0.000515, "cap": 0.000213},
+      "Metal4": {"res": 0.000515, "cap": 0.000174}
+    }
+  },
+  "RUN_IRDROP_REPORT": 0,
   "CTS_APPLY_NDR": "none"
 }

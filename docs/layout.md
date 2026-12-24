@@ -39,13 +39,39 @@ The delays of the 20 lines, two for each pin and one for each edge timer, are th
 - Nothing asks the placer to keep a line in one place, and the chip does not rely on it: it measures the length of its lines
   after reset.
 
+## Timing at the slow corner
+
+The first layout that could be routed met 60 MHz while it was being made and missed it by 11.2 ns in the final check, at 1.08 V
+and 125 C. Four things were wrong, and only the last is about the design:
+
+- **The wires were too light.** The process kit gives no wire loads for this metal stack (`LAYERS_RC` is empty), and the tools fall
+  back on 0.092 fF per um. Extracted from that first layout: 0.148 on Metal2, 0.213 on Metal3 and 0.174 on Metal4. These
+  numbers are now in `LAYERS_RC`.
+- **The repair looked at the typical corner only.** `RSZ_CORNERS` names the slow and the fast one.
+- **Synthesis had built chains of small buffers** behind signals with many loads, up to 26 in a row, before anything had a place.
+- **Too much was decided in one clock.** An instruction compared its T with the clock, found the setting it needed and decided
+  whether it may go on, all in the clock in which it executes. Now all that only its own thread can change is
+  [read and compared a clock earlier](architecture.md#one-instruction-in-four-clocks), the receiver counts down
+  instead of comparing times, and the bit that is sent next is chosen ahead.
+
+## The supply check
+
+`RUN_IRDROP_REPORT` is off because that step stops with a short circuit that does not exist. The abstract of the memories
+(their LEF file) says there is Metal4 between the two supply pins of a column. The stripe that joins the pins crosses that spot,
+and the tool calls it a short. The layout of the memory has no metal there.
+
+Switching a check off leaves a hole, so [`scripts/power_grid.py`](../scripts/power_grid.py) does the same work: it looks into the
+memory's layout, drops an obstruction from its own copy of the abstract only where the layout is empty, and then has every
+shape of both supply nets checked for a connection. The chip itself is made with the files as they come.
+
 ## Two sets of constraints
 
 A latch lets data through while it is open. Timing analysis follows each of those paths, which is right for the final check
 and made every step of the timing repair 25 times slower. So there are two files:
 
 - [`vernier.sdc`](../src/vernier.sdc) for placement and routing. A latch is only an end and a start of paths: data has to
-  arrive within 4 ns of the clock edge, and whoever reads a latch gets 3 ns less than a clock.
+  arrive within 4 ns of the clock edge, and whoever reads a latch gets 3 ns less than a clock. Words that are
+  [never read in their first clock](architecture.md#storage-in-latches) get two clocks and no such deduction.
 - [`signoff.sdc`](../src/signoff.sdc) for the final check, with every path through the latches.
 
-The first is stricter than the second, so what the first accepts should pass the second. The second decides.
+The first is meant to be the stricter one. The second decides.

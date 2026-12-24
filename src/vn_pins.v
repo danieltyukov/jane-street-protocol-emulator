@@ -34,7 +34,7 @@ module vn_pins #(parameter integer PS = 220) (
 );
   localparam integer DEPTH = 3;
   localparam [1:0]  LAST  = DEPTH[1:0] - 2'd1;
-  localparam [23:0] AHEAD = 24'd9;      // clocks before its time an action leaves the thread's queue
+  localparam [3:0]  AHEAD = 4'd9;       // clocks before its time an action leaves the thread's queue
   localparam [4:0]  PLACE = 5'd3;       // clocks from the placer's request to the edge
 
   wire [3:0]  want;                     // thread has an action for the pins now
@@ -47,16 +47,23 @@ module vn_pins #(parameter integer PS = 220) (
   reg  [49:0] act_h;
   always @(posedge clk) act_h <= act;
 
+  // now + AHEAD + 1. It starts one too high, for a single clock in which the queues are empty: bits that always equal those
+  // of `now` would be merged with them, and `now` has enough to drive.
+  reg [23:0] soon;
+  always @(posedge clk or negedge rst_n) if (!rst_n) soon <= {20'd0, AHEAD} + 24'd2; else soon <= now + {20'd0, AHEAD} + 24'd2;
+
   genvar g, p;
   generate for (g = 0; g < 4; g = g + 1) begin : g_thread
     wire [50*DEPTH-1:0] q;
-    reg [1:0]  used, head, tail;        // oldest entry, next free one
+    reg [1:0]  used, tail;              // tail: next free entry
+    reg [2:0]  head, head_too;          // the oldest entry, one bit each; the second one only for the time
     reg        second;                  // the first half of the head entry is out
     wire       push = act_v && thread == g[1:0];
     wire [31:0] h_time;
     wire [7:0]  h_mask, h_value;
     wire        h_two, h_bit;
-    assign {h_time, h_mask, h_value, h_two, h_bit} = q[50*head+:50];
+    assign h_time = ({32{head_too[0]}} & q[18+:32]) | ({32{head_too[1]}} & q[68+:32]) | ({32{head_too[2]}} & q[118+:32]);
+    assign {h_mask, h_value, h_two, h_bit} = ({18{head[0]}} & q[0+:18]) | ({18{head[1]}} & q[50+:18]) | ({18{head[2]}} & q[100+:18]);
     vn_store #(.WORDS(DEPTH), .W(50)) u_q (.clk(clk), .rst_n(rst_n), .we(push ? {{DEPTH-1{1'b0}}, 1'b1} << tail : {DEPTH{1'b0}}),
         .d(act), .held(act_h), .q(q));
     wire [2:0] code   = s_code[3*g+:3];
@@ -71,39 +78,41 @@ module vn_pins #(parameter integer PS = 220) (
     wire [31:0] off = pwm ? {12'd0, h_bit ? s_high1[20*g+:20] : s_high0[20*g+:20]} : {9'd0, period[23:1]};
     wire       lv = man & h_bit;
     /* verilator lint_off UNUSEDSIGNAL */
-    wire [31:0] at = second ? h_time + off : h_time;
-    wire [23:0] gap = at[31:8] - now;
+    reg  [31:0] then_at;                // time of the second half, ready when the first half has left
+    always @(posedge clk or negedge rst_n) if (!rst_n) then_at <= 32'd0; else then_at <= h_time + off;
+    wire [31:0] at = second ? then_at : h_time;
     /* verilator lint_on UNUSEDSIGNAL */
-    wire       near = gap[23] || gap <= AHEAD;
+    wire [23:0] gap = at[31:8] - soon;
+    wire       near = gap[23];
+    wire       gone = near && !((&gap[23:4]) && gap[3:0] >= 4'd15 - AHEAD);
     assign want[g]           = used != 2'd0 && near;
-    // An action whose clock has passed goes out at once. Its true time would not fit the pin queue's five bits.
-    assign w_time[13*g+:13]  = {gap[23] ? now[4:0] : at[12:8], at[7:0]};
+    // An action whose clock has passed goes out at once. Its true time might not fit the pin queue's five bits, so it gets one
+    // six clocks ago, soon - 16: late with any skew, and still late after waiting for the edges in front of it.
+    assign w_time[13*g+:13]  = {gone ? {~soon[4], soon[3:0]} : at[12:8], at[7:0]};
     assign w_mask[8*g+:8]    = !second ? h_mask : (m_sck | ((man || pwm) ? m_data | m_not : 8'd0));
     assign w_value[8*g+:8]   = !second ? h_value : (lv ? m_data : m_not) | ((sck[4] ^ sck[5]) ? 8'd0 : m_sck);
     assign full[g]  = used == DEPTH[1:0];
     assign empty[g] = used == 2'd0;
     wire pop = grant[g] && (second || !h_two);
     always @(posedge clk or negedge rst_n)
-      if (!rst_n) begin used <= 2'd0; second <= 1'b0; head <= 2'd0; tail <= 2'd0; end
-      else if (clear[g]) begin used <= 2'd0; second <= 1'b0; head <= 2'd0; tail <= 2'd0; end
+      if (!rst_n) begin used <= 2'd0; second <= 1'b0; head <= 3'd1; head_too <= 3'd1; tail <= 2'd0; end
+      else if (clear[g]) begin used <= 2'd0; second <= 1'b0; head <= 3'd1; head_too <= 3'd1; tail <= 2'd0; end
       else begin
         used <= used - {1'd0, pop} + {1'd0, push};
-        if (pop)  head <= (head == LAST) ? 2'd0 : head + 2'd1;
+        if (pop)  begin head <= {head[1:0], head[2]}; head_too <= {head_too[1:0], head_too[2]}; end
         if (push) tail <= (tail == LAST) ? 2'd0 : tail + 2'd1;
         if (grant[g]) second <= h_two && !second;
       end
   end endgenerate
 
   // A thread's action goes to all its pins at once, or waits if a lower thread wants one of them or one is full.
-  reg [7:0] taken;
-  integer   n;
-  always @* begin
-    taken = pin_full;
+  integer n, m;
+  always @*
     for (n = 0; n < 4; n = n + 1) begin
-      grant[n] = want[n] && ((w_mask[8*n+:8] & taken) == 8'd0);
-      if (want[n]) taken = taken | w_mask[8*n+:8];
+      grant[n] = want[n] && ((w_mask[8*n+:8] & pin_full) == 8'd0);
+      for (m = 0; m < n; m = m + 1)
+        if (want[m] && ((w_mask[8*n+:8] & w_mask[8*m+:8]) != 8'd0)) grant[n] = 1'b0;
     end
-  end
 
   generate for (p = 0; p < 8; p = p + 1) begin : g_pin
     reg         in_v, in_val;

@@ -23,10 +23,16 @@ when it should: the broken versions below are part of the test suite.
 input signals. The comparison includes sub-clock times: the RTL runs with modelled delay lines, and an edge has to
 be within one delay step of the time the model gives. Half of the runs also shift each pin by a random skew.
 
-Agreement alone says little if the programs never reach the difficult situations. So 13 small mistakes are put into the
+The programs are also run in places that a chip reaches only after hours: with the clock counter just before it wraps, with T
+moved far from the present, and with threads stopped and started again in the middle of their work. A stored word that the
+design promises not to read in its first clock is unknown in that clock ([why](architecture.md#storage-in-latches)), so a
+broken promise shows up as a wrong result.
+
+Agreement alone says little if the programs never reach the difficult situations. So 18 small mistakes are put into the
 design, one at a time, and the programs have to notice each: a comparison that ignores signs, a late limit one
 clock too short, a queue that does not wait when it is full, the wrong thread winning a shared pin, and so on. Three
-of them went unnoticed at first, and the generator was changed until they were caught.
+of them went unnoticed at first, and the generator was changed until they were caught. The last two are not invented: they
+are defects this design had.
 
 ## Proofs
 
@@ -51,7 +57,7 @@ A proof is only as good as its ability to fail, so six broken versions are prove
 | the latches take their data a clock early | `a_same` |
 | the latches open while the clock is low | `a_same` |
 
-The unit benches of the placer and the timer have 13 broken versions of their own, listed in `test/unit/run.sh`.
+The unit benches of the placer and the timer have 15 broken versions of their own, listed in `test/unit/run.sh`.
 
 ## Judges we did not write
 
@@ -68,11 +74,21 @@ That a judge can say no is tested too: a UART receiver 12 % off the rate must re
 
 Some of the defects these methods exposed, all of them fixed:
 
+- A transfer with stuffed bits and a clock pin that returns to rest could go on for ever. After the last bit the clock pin needs
+  one more slot, and in that slot the engine still worked out whether a stuffed bit was due, from a data bit that did not exist.
+  A word that ended one bit short of the limit then never ended. Hundreds of programs had passed before. It came to light
+  when the generator was made stronger because of small mistakes it had not noticed.
+- An edge that left late could go unreported. An action that had waited past its time was given the present time instead,
+  and with a pin skew of almost four clocks that looked punctual again.
 - The placer assumed that the clock is high for half of its period. On the FPGA it was 43 %, which moved every
   edge launched on the falling clock edge by almost 2 ns. Now the calibration measures it.
 - The decoder for the SD card stayed silent because the program read the card without giving it clock pulses.
 - The Ethernet receiver looked one word too far when a frame was bad. In the simulated chip that word had never been
   written and was unknown, which the reference model, whose memory starts with zeros, could not show.
+- The calibration left an edge timer connected to pin 0, so the first program that timed edges on another pin saw those of
+  pin 0. Only the chip tests that calibrate first and then receive could notice.
+- The reference model lost an input edge that arrived in the very clock in which its thread stopped, and the chip did not. One
+  of 300 random programs did that.
 - The first S/PDIF program could not prepare its samples in time on one thread. The `late` flag said so before any
   decoder did. It now uses two threads.
 

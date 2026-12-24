@@ -38,7 +38,10 @@ def thread_source(rng, tid, length, shared):
         pins[:2] = pins[1::-1]               # data and clock on either half of the pins
     mask = sum({1 << p for p in pins})
     reg = lambda: f"r{rng.randrange(6)}"
-    L = [f".thread {tid}", f"li r7, {rng.randrange(20, 400)}clk"]
+    L = [f".thread {tid}"]
+    if rng.random() < 0.15:                  # a transfer as the very first instruction
+        L.append(rng.choice(["send r0, ", "recv "]) + str(rng.randrange(1, 20)))
+    L.append(f"li r7, {rng.randrange(20, 400)}clk")
     L += [f"li r{i}, {rng.randrange(-1 << 23, 1 << 23)}" for i in range(6)]
     label = 0
 
@@ -49,7 +52,7 @@ def thread_source(rng, tid, length, shared):
             period = max(period, 1536)
         two = f"{pins[0]} | {pins[1]} << 4 | {rng.randrange(2) << 7}"
         clock = rng.choice([0, 0, 8 | pins[1] | rng.randrange(4) << 4]) if code in (0, 1) else 0
-        stuff = rng.choice([0, 0, 5 | 16, 6, 3]) if not clock else 0
+        stuff = rng.choice([0, 0, 5 | 16, 6, 3, 2 | 16])
         same = rng.random() < 0.6
         timer = rng.randrange(8)
         yield f"cfg period, {period}"
@@ -71,10 +74,25 @@ def thread_source(rng, tid, length, shared):
         """Now and then a setting right behind a transfer, which has to wait until the bits are out or in."""
         return [rng.choice([x for x in setup() if x.startswith("cfg")])] if rng.random() < 0.3 else []
 
+    def checksum():
+        return ["li r4, 0", f"ld {reg()}, [r4 + 0x100]"] if rng.random() < 0.3 else []
+
     if rng.random() < 0.3:                   # with what a run before left behind, if the thread is started again
         L += ["sync 60clk", f"{rng.choice(['send', 'both'])} {reg()}, {rng.randrange(1, 20)}"]
     L += list(setup())
     while len(L) < length:
+        if rng.random() <0.02:              # T anywhere in its range, and back
+            away = rng.choice([rng.randrange(1 << 31), rng.randrange(1 << 12, 1 << 20)]) * rng.choice([1, -1])
+            L += ["now r4", f"liw r3, {away & 0xFFFFFFFF}", "add r4, r4, r3", "sett r4"]
+            L += [f"xor {reg()}, {reg()}, {reg()}" for _ in range(rng.randrange(8))]
+            if away < 0:                     # what would wait for ever if it lay in the future
+                L += rng.sample([f"in {reg()}", f"wait {rng.randrange(-4000, 500)}", f"pin {mask}, {rng.randrange(256)}"], rng.randrange(3))
+            L += [f"sync {rng.randrange(4, 60)}clk", f"gett {reg()}", "now r4", "sett r4", f"sync {rng.randrange(20, 60)}clk"]
+            continue
+        if rng.random() < 0.04:              # an action queued behind a later one, so that its time passes while it waits
+            L += [f"sync {rng.randrange(32, 48)}clk", f"adv {rng.randrange(256)}", "gett r4", f"add r3, r4, {rng.randrange(256, 15000)}", "sett r3",
+                  f"pin {1 << pins[0]}, {rng.randrange(256)}", "sett r4", f"pin {rng.choice([mask, 1 << pins[1]])}, {rng.randrange(256)}", "sett r3"]
+            continue
         k = rng.random()
         if k < 0.30:
             op = rng.choice(isa.ALU)
@@ -91,17 +109,21 @@ def thread_source(rng, tid, length, shared):
             L.append(f"pin {rng.choice([mask, 1 << pins[0]])}, {rng.choice([str(v), reg()])}")
             L.append(f"adv {rng.randrange(512, 6000)}")
         elif k < 0.58:
-            L.append(rng.choice([f"sync {rng.randrange(4, 60)}clk", f"wait {rng.randrange(-4000, 500)}", f"now {reg()}", f"gett {reg()}"]))
+            L += rng.choice([[f"sync {rng.randrange(4, 60)}clk"], [f"wait {rng.randrange(-4000, 500)}"], [f"now {reg()}"], [f"gett {reg()}"],
+                             [f"sync {rng.randrange(12, 60)}clk", f"wait {rng.randrange(-2000, 2000)}", f"now {reg()}"]])
         elif k < 0.70:
-            L.append(f"{rng.choice(['send', 'both', 'sendm', 'bothm'])} {reg()}, {rng.randrange(1, 33)}")
-            L += hasty()
+            if rng.random() < 0.3:
+                L.append(f"li r0, {rng.randrange(-1, 1)}")                # nothing but equal bits, which runs into stuffing
+            L.append(f"{rng.choice(['send', 'both', 'sendm', 'bothm'])} {rng.choice(['r0', reg()])}, {rng.randrange(1, 33)}")
+            L += hasty() or checksum()
         elif k < 0.76:
             L.append(f"{rng.choice(['recv', 'recvm'])} {rng.randrange(1, 33)}")
-            L += hasty()
+            L += hasty() or checksum()
         elif k < 0.82:
             L.append(f"get {reg()}")
         elif k < 0.90:
             L.append(f"edge {reg()}, {rng.choice(list(isa.KIND))}, r7, s{tid}_{label}")
+            L.append(f"add r5, r5, {rng.randrange(1, 100)}")               # skipped if no edge came
             L.append(f"s{tid}_{label}: xor {reg()}, {reg()}, {reg()}")
             label += 1
         elif k < 0.93:
@@ -160,17 +182,18 @@ def compare(seed, cycles, exe, keep, detailed=None):
         (d / "data.hex").write_text("\n".join(f"{w:08x}" for w in data))
         (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles)))
         apart = random.Random(f"skew {seed}")                     # every other program runs with skewed pins
-        skew = [apart.randrange(-1024, 1024) if seed % 2 else 0 for _ in range(8)]
+        skew = [apart.choice([apart.randrange(-1024, 1024), apart.randrange(-1024, 1024), -1024, 1023]) if seed % 2 else 0 for _ in range(8)]
         entry = sum(pc << 9 * t for t, pc in prog.entry.items())
         again = random.Random(f"restart {seed}")                  # and two of three have threads stopped and started
         t_stop, stops, t_start, starts = 0, 0, 0, 0
+        base = again.choice([0, (1 << 24) - again.randrange(20, cycles), again.randrange(1 << 24)]) & ~3    # of the clock counter
         if seed % 3:
             t_stop, t_start = again.randrange(200, cycles * 2 // 3), again.randrange(200, cycles * 2 // 3)
             stops, starts = again.randrange(16), again.randrange(1, 16) & who
         for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
             if sim:
                 r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",
-                                    f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+entry={entry:x}", f"+who={who:x}",
+                                    f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+base={base}", f"+entry={entry:x}", f"+who={who:x}",
                                     f"+t_stop={t_stop}", f"+stops={stops:x}", f"+t_start={t_start}", f"+starts={starts:x}",
                                     f"+pins={sum(((s & 0x7FF) << 2 | 1) << 13 * p for p, s in enumerate(skew)):x}"],
                                    capture_output=True, text=True, timeout=300)
@@ -179,18 +202,22 @@ def compare(seed, cycles, exe, keep, detailed=None):
         if detailed and (d / "trace.txt").read_text() != (d / "trace_detailed.txt").read_text():
             return f"seed {seed}: the two delay-line models differ", {}
         lines = [x.split() for x in (d / "trace.txt").read_text().splitlines()]
+    for x in lines:                                               # the bench counts from the start, the model as the chip does
+        if x[0] not in "FM":
+            x[1] = str(int(x[1]) + base * (256 if x[0] == "Y" else 1))
+    cycles, t_stop, t_start = cycles + base, t_stop + base, t_start + base
     edges = [(int(a), int(b), int(c, 16), int(v)) for k, a, b, c, v in (x for x in lines if x[0] == "E")]
     pins = [(int(x[1]), int(x[2], 16)) for x in lines if x[0] == "P"]
     mail = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "W"]
     out = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "O"]
-    w = World(prog, replay=dict(edges=edges, pins=pins, mail=mail, taken=[c for c, _, _ in out]), start=20)
+    w = World(prog, replay=dict(edges=edges, pins=pins, mail=mail, taken=[c for c, _, _ in out]), start=base + 20)
     for t in range(4):
         if stops >> t & 1:
             w.stop(t, t_stop)
         if starts >> t & 1:
             w.start(t, prog.entry[t], t_start)
     w.dmem, w.skew = data, skew
-    w.trace, w.now = [], 0
+    w.trace, w.now = [], base * 256
     end = cycles * 256
     w.at(end, lambda: None)
     while w._heap and w._heap[0][0] < end:
@@ -244,6 +271,13 @@ def compare(seed, cycles, exe, keep, detailed=None):
     return None, seen
 
 
+def judged(seed, *rest):
+    try:
+        return compare(seed, *rest)
+    except ValueError as e:                                       # an x where the chip should have had a number
+        return f"seed {seed}: unknown value: {e}", {}
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--seeds", type=int, default=40)
@@ -257,11 +291,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = f"{tmp}/sim"
         src = [str(x) for x in sorted(pathlib.Path(a.src).glob("*.v"))]
-        for out, flags in ((exe, ["-DVN_FAST"]), (exe + "_detailed", [])):
+        for out, flags in ((exe, ["-DVN_FAST", "-DVN_SETTLE"]), (exe + "_detailed", ["-DVN_SETTLE"])):
             subprocess.run(["iverilog", "-g2012", *flags, "-o", out, str(ROOT / "test/lockstep/tb.v"), *src], check=True)
         total, bad = {}, []
         with ThreadPoolExecutor(a.jobs) as pool:
-            for err, seen in pool.map(lambda s: compare(s, a.cycles, exe, a.keep, exe + "_detailed" if s < a.first + a.detailed else None), range(a.first, a.first + a.seeds)):
+            for err, seen in pool.map(lambda s: judged(s, a.cycles, exe, a.keep, exe + "_detailed" if s < a.first + a.detailed else None), range(a.first, a.first + a.seeds)):
                 if err:
                     bad.append(err)
                 for k, v in seen.items():

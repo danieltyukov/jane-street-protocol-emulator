@@ -9,11 +9,15 @@ slot() { while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-5}" ]; do wait -n; done; }
 # one NAME BLOCK STEP_PS PARAMETER=VALUE DESIGN_FILE
 one() { iverilog -g2012 -P "tb_$2.PS=$3" -P "tb_$2.$4" -o "$O/$1" src/vn_line.v "$5" "test/unit/tb_$2.v" &&
         timeout 60 vvp -n "$O/$1" | grep -v finish > "$O/$1.txt"; }
+# pause NAME JUMPS FOLDER: the whole chip, see tb_pause.v
+pause() { iverilog -g2012 -DVN_FAST -P "tb_pause.JUMPS=$2" -s tb_pause -o "$O/$1" "$3"/*.v test/unit/tb_pause.v &&
+          timeout 60 vvp -n "$O/$1" | grep -v finish > "$O/$1.txt"; }
 want=0
 for ps in 135 150 220 350; do for m in 1 2; do slot; want=$((want+1)); one "good.p$ps.$m" placer $ps MIN=$m src/vn_placer.v & done; done
 for ps in 220 350; do for d in 33 42 67; do slot; want=$((want+1)); one "good.d$ps.$d" placer $ps DUTY=$d src/vn_placer.v & done; done
 slot; want=$((want+1)); one good.short placer 150 DUTY=67 src/vn_placer.v &       # more steps needed than a line has
 for ps in 300 436 671; do for m in 0 1; do slot; want=$((want+1)); one "good.t$ps.$m" timer $ps PULSE=$m src/vn_timer.v & done; done
+for j in 0 1 3 5 7 9; do slot; want=$((want+1)); pause "good.w$j" $j src & done
 # what is broken | block | the case that has to expose it, with a step delay in front if it matters | edit
 i=0; rc=0
 while IFS='|' read -r name block param edit; do
@@ -38,6 +42,10 @@ top group of taps ignored|timer|PULSE=0|s/for (g = 7;/for (g = 3;/
 short pulses not reported|timer|PULSE=1|s/blur     <= .*/blur <= 1'b0;/
 blur without its margin|timer|PULSE=0|s/units < 11'd232/units < 11'd300/
 LIST
+i=$((i+1)); cp -r src "$O/passed"; sed -i 's/past\[t\] <= t_we ? 1.b0 : is_past;/past[t] <= 1'"'"'b0;/' "$O/passed/vn_core.v"
+echo "a T that has passed is forgotten in a long pause" > "$O/bad$i.name"
+cmp -s src/vn_core.v "$O/passed/vn_core.v" && { echo "FAIL edit no longer applies: the long pause"; rc=1; }
+slot; pause "bad$i.run" 5 "$O/passed" &
 wait
 cat "$O"/good.*.txt
 [ "$(cat "$O"/good.*.txt | grep -c '^PASS')" = $want ] || rc=1

@@ -50,8 +50,8 @@ Commodore 64's disk drive bus, Morse code and the German time signal.
 
 The list is not our own choice: the sigrok project has decoders for some fifty protocols that run over bare wires, and every
 one that fits on eight pins has a program here that its decoder reads correctly. A test compares the two lists.
-The last 28 programs, with the USB mouse and the Ethernet receiver among them, were written after the hardware was finished, and
-none of them needed a change to it.
+The last 28 programs, with the USB mouse and the Ethernet receiver among them, were written after the instruction
+set was fixed, and none of them needed a change to it.
 [docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
 
 ## Run one now

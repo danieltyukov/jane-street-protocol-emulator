@@ -53,6 +53,26 @@ Each thread has a time cursor T.
 If an action reaches the pin stage too late to happen on time, it still happens, but never in silence: the
 thread's late flag is set and the host can read which action it was. [isa.md](isa.md) has every instruction.
 
+## One instruction in four clocks
+
+The threads take turns, so between two instructions of one thread lie three clocks of the others. The pipeline uses them:
+
+| Clock | What happens |
+|---|---|
+| 1 | the instruction word is read from memory |
+| 2 | it is held |
+| 3 | registers are read, and with them all that only this thread can change: T, its settings and the state of its bits. T is already compared with the clock |
+| 4 | the instruction executes, or finds that it has to wait and tries again in the thread's next turn |
+
+At 60 MHz a clock is short in this process: at 1.08 V and 125 C a 32-bit addition takes 6 to 7 ns of it. Reading T in clock 3
+saves one of the two additions that decide whether an instruction may go on. The one thing that can still change after
+that is the queue of input edges. An edge that arrives in clock 3 is handed on past the queue, so `edge` sees it as early
+as it would have without the shortcut.
+
+The receiver uses a similar trick. It does not store when the next sample is due but how long that is from now, and counts down.
+Whether a sample is due is then the sign of a register, and the distance between an input edge and the sample is one short
+addition, with no subtraction of the present time in either.
+
 ## Placing an edge between clock cycles
 
 A register launches the edge on the last rising or falling clock edge before T. A line of 64 delay steps and a
@@ -97,6 +117,11 @@ they need 67 um2 a bit, and the first layouts had to route 5.3 m of wire on 65 %
 keeps them in latches of 27 um2, each word behind its own gated clock: the gate opens for the high half of
 the clock after a write, while the data is held still, so hold time is met by construction. The rest of the
 design cannot tell the difference, and this is proved as well.
+
+Registers, T and nearly all settings are never looked at in the first clock after they were written, because the thread that
+wrote them has its next turn three clocks later. So the paths that read them have two clocks, and the timing constraints say so.
+Such a statement is a promise that no timing tool checks. Here the simulation does: the random programs run with a version of
+the storage that is unknown in that first clock, and one early look would spoil the result.
 
 ## Limits
 

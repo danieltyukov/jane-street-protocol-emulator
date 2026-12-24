@@ -8,7 +8,7 @@
                                     runs the tests on each and writes OUT/results.tsv; a second call continues
 
 A fault is caught if a test fails. The tests are tried from quick to slow: the unit benches of the two timing blocks,
-24 random programs against the model, and with --chip the protocol programs at the pins (test/test.py). What none
+up to 224 random programs against the model, and with --chip the protocol programs at the pins (test/test.py). What none
 of them notices is either a fault without any effect or a hole in the tests, and is looked at by hand: README.md here
 has the verdicts.
 """
@@ -153,9 +153,17 @@ def check(fault, chip):
                 r = subprocess.run(["vvp", "-n", f"{d}/u"], capture_output=True, text=True, timeout=120)
                 if not re.search(r"^PASS", r.stdout, re.M):
                     return "caught", f"unit bench, {ps} ps {extra}"
-            for first, seeds in ((1, 4), (5, 20)):
+            subprocess.run(["iverilog", "-g2012", "-DVN_FAST", "-P", "tb_pause.JUMPS=5", "-s", "tb_pause", "-o", f"{d}/w", *design,
+                            str(ROOT / "test/unit/tb_pause.v")], check=True, capture_output=True)
+            r = subprocess.run(["vvp", "-n", f"{d}/w"], capture_output=True, text=True, timeout=120)
+            if not re.search(r"^PASS", r.stdout, re.M):
+                return "caught", "a long pause"
+            for first, seeds in ((1, 4), (5, 20), (25, 200)):
                 r = subprocess.run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first), "--seeds",
-                                    str(seeds), "--cycles", "3000", "--detailed", "0", "--jobs", "1"], capture_output=True, text=True, timeout=900)
+                                    str(seeds), "--cycles", "3000" if seeds < 25 else "6000", "--detailed", "0", "--jobs", "1"],
+                                   capture_output=True, text=True, timeout=1800)
+                if r.returncode and "programs agree" not in r.stdout:
+                    raise RuntimeError(f"the random programs did not run: {tail(r.stderr)}")
                 if r.returncode:
                     return "caught", f"random programs {first} to {first + seeds - 1}"
             if chip:

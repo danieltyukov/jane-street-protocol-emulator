@@ -121,7 +121,7 @@ Unused operation codes stop the thread and set its fault flag.
 | 4 | `code` | 0 plain, 1 toggle on zero (NRZI), 2 Manchester, 3 pulse width |
 | 5 | `high0` | pulse width of a 0 in 1/256 clock |
 | 6 | `high1` | pulse width of a 1 in 1/256 clock |
-| 7 | `stuff` | bits 3:0: insert a bit after this many. Bit 4: count equal bits (CAN) instead of ones (USB). Writing it also starts the line afresh: no bits counted, level 1 |
+| 7 | `stuff` | bits 3:0: insert a bit after this many, 2 to 15. 0: off. Bit 4: count equal bits (CAN) instead of ones (USB). Writing it also starts the line afresh: no bits counted, level 1 |
 | 8 | `poly` | CRC polynomial, in the top bits of the word: write `top(0x1021, 16)` for a 16-bit one |
 | 9 | `crc` | CRC value, in the top bits likewise. Write it to start, and read it back with `ld` at address 0x100 |
 | 10 | `feed` | what goes into the CRC: 0 nothing, 1 the bits `send` and `both` put out, 2 the bits received |

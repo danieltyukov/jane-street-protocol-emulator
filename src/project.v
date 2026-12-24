@@ -26,7 +26,9 @@ module tt_um_danieltyukov_protocol_emulator (
   always @(posedge clk or negedge rst_n) if (!rst_n) awake <= 2'd0; else awake <= {awake[0], 1'b1};
 
   reg [23:0] now;
+  reg [23:0] view;                     // now - 4: the pins are known as they were then
   always @(posedge clk or negedge rst) if (!rst) now <= 24'd0; else now <= now + 24'd1;
+  always @(posedge clk or negedge rst) if (!rst) view <= 24'hfffffc; else view <= view + 24'd1;
 
   // ---- memories, shared with the host
   wire        h_req, h_we, h_gnt, reg_we, reg_read, imem_busy, d_en, d_we;
@@ -64,13 +66,13 @@ module tt_um_danieltyukov_protocol_emulator (
   reg  [2:0]  out_n;
 
   wire [3:0]  running, fault, act_full, act_empty, rx_busy, rx_moves, rx_msb_was, edge_v, edge_level, set_timed, set_stuff, crc_v, crc_bit;
-  wire [1:0]  x_t;
+  wire [1:0]  x_t, r_t, rx_t;          // the threads that execute now, next, and now
   wire        act_v, act_two, act_bit, act_late, rx_start, rx_only, rx_msb, edge_pop, push_v, mail_take;
-  wire [31:0] act_time, rx_time, push_data;
+  wire [31:0] act_time, rx_first, push_data;
   wire [7:0]  act_mask, act_value;
   wire [5:0]  rx_count;
   wire [31:0] cursor;
-  wire [127:0] rx_data, rx_next, edge_time;
+  wire [127:0] rx_data, rx_left, edge_time;
   wire [23:0] rx_got;
   wire [95:0] s_period;
   wire [31:0] s_data;
@@ -97,15 +99,16 @@ module tt_um_danieltyukov_protocol_emulator (
   always @(posedge clk or negedge rst) if (!rst) seen <= 48'hffffffffffff; else seen <= {seen[39:0], uio_in};
   wire [7:0] pins4 = seen[39:32], pins5 = seen[47:40];
 
-  vn_core u_core (.clk(clk), .rst_n(rst), .now(now), .imem_addr(i_addr), .imem_busy(imem_busy), .imem_word(imem_q),
+  vn_core u_core (.clk(clk), .rst_n(rst), .now(now), .view(view), .imem_addr(i_addr), .imem_busy(imem_busy), .imem_word(imem_q),
       .dmem_en(d_en), .dmem_we(d_we), .dmem_addr(d_addr), .dmem_wdata(d_wdata), .dmem_rdata(dmem_q),
       .start(start), .stop(stop), .entry(entry), .running(running), .fault(fault),
       .ex_thread(x_t), .act_v(act_v), .act_time(act_time), .act_mask(act_mask), .act_value(act_value), .act_two(act_two),
       .act_bit(act_bit), .act_late(act_late), .act_full(act_full), .act_empty(act_empty),
-      .rx_start(rx_start), .rx_time(rx_time), .rx_count(rx_count), .rx_busy(rx_busy), .rx_only(rx_only),
-      .rx_msb(rx_msb), .rx_data(rx_data[32*x_t+:32]), .rx_next(rx_next[32*x_t+:32]), .rx_moves(rx_moves[x_t]),
-      .rx_got(rx_got[6*x_t+:5]), .rx_msb_was(rx_msb_was[x_t]), .set_timed(set_timed), .set_stuff(set_stuff),
-      .cursor(cursor), .edge_v(edge_v[x_t]), .edge_level(edge_level[x_t]), .edge_time(edge_time[32*x_t+:32]), .edge_pop(edge_pop), .pins(pins5),
+      .rx_start(rx_start), .rx_first(rx_first), .rx_count(rx_count), .rx_busy(rx_busy), .rx_only(rx_only),
+      .rx_msb(rx_msb), .rx_thread(rx_t), .rx_data(rx_data[32*rx_t+:32]), .rx_left(rx_left[32*rx_t+:32]), .rx_moves(rx_moves[rx_t]),
+      .rx_got(rx_got[6*rx_t+:5]), .rx_msb_was(rx_msb_was[rx_t]), .set_timed(set_timed), .set_stuff(set_stuff),
+      .cursor(cursor), .rd_thread(r_t), .next_edge_v(edge_v[r_t]), .next_edge_level(edge_level[r_t]),
+      .next_edge_time(edge_time[32*r_t+:32]), .edge_pop(edge_pop), .pins(pins5),
       .s_period(s_period), .s_data(s_data), .s_clock(s_clock), .s_timed(s_timed), .s_code(s_code), .s_high0(s_high0),
       .s_high1(s_high1), .s_stuff(s_stuff), .s_follow(s_follow), .crc_rx_v(crc_v), .crc_rx_bit(crc_bit),
       .push_v(push_v), .push_data(push_data), .push_full(out_n[2]), .mail_v(mail_v), .mail_data(mail), .mail_take(mail_take));
@@ -119,13 +122,13 @@ module tt_um_danieltyukov_protocol_emulator (
     wire d = loop[3] ? y[loop[2:0]] : uio_in[s_timed[7*g+:3]];
     vn_timer #(.PS(STEP_IN)) u_timer (.clk(clk), .rst_n(rst), .d(d), .step_len(step_len), .edge_v(tm_edge[g]),
         .edge_val(tm_level[g]), .ago(tm_ago[8*g+:8]), .blur(tm_blur[g]));
-    vn_rx u_rx (.clk(clk), .rst_n(rst), .clear(start[g]), .now(now), .tm_edge(tm_edge[g]), .tm_level(tm_level[g]),
+    vn_rx u_rx (.clk(clk), .rst_n(rst), .clear(start[g]), .view(view), .tm_edge(tm_edge[g]), .tm_level(tm_level[g]),
         .tm_ago(tm_ago[8*g+:8]), .pins(pins4), .enable(running[g]), .flush(set_timed[g]),
         .quiet(quiet[g]),
-        .edge_pop(edge_pop && x_t == g[1:0]), .edge_v(edge_v[g]), .edge_level(edge_level[g]), .edge_time(edge_time[32*g+:32]),
-        .lost(lost_now[g]), .start(rx_start && x_t == g[1:0]), .start_time(rx_time), .start_count(rx_count),
+        .edge_pop(edge_pop && x_t == g[1:0]), .next_edge_v(edge_v[g]), .next_edge_level(edge_level[g]), .next_edge_time(edge_time[32*g+:32]),
+        .lost(lost_now[g]), .start(rx_start && x_t == g[1:0]), .start_left(rx_first), .start_count(rx_count),
         .start_only(rx_only), .start_msb(rx_msb), .stuff_clear(set_stuff[g]), .busy(rx_busy[g]), .data(rx_data[32*g+:32]),
-        .next(rx_next[32*g+:32]), .got(rx_got[6*g+:6]), .msb(rx_msb_was[g]), .moves(rx_moves[g]), .crc_v(crc_v[g]), .crc_bit(crc_bit[g]),
+        .left(rx_left[32*g+:32]), .got(rx_got[6*g+:6]), .msb(rx_msb_was[g]), .moves(rx_moves[g]), .crc_v(crc_v[g]), .crc_bit(crc_bit[g]),
         .period(s_period[24*g+:24]), .timed(s_timed[7*g+:7]), .code(s_code[3*g+:3]),
         .stuff(s_stuff[5*g+:5]), .follow(s_follow[3*g+:3]));
   end endgenerate
@@ -142,7 +145,7 @@ module tt_um_danieltyukov_protocol_emulator (
   wire [103:0] pin_set;
   wire is_entry = reg_we && reg_addr[4:2] == 3'b010, is_mail = reg_we && reg_addr[4:2] == 3'b011, is_pin = reg_we && reg_addr[4:3] == 2'b10;
   assign {high, step_len, half_steps} = cal ^ TYPICAL;
-  vn_store #(.WORDS(1), .W(26)) u_cal   (.clk(clk), .rst_n(rst), .we(reg_we && reg_addr == 5'h05), .d(reg_wdata[25:0] ^ TYPICAL),
+  vn_store #(.WORDS(1), .W(26), .SETTLE(1)) u_cal   (.clk(clk), .rst_n(rst), .we(reg_we && reg_addr == 5'h05), .d(reg_wdata[25:0] ^ TYPICAL),
       .held(reg_wdata[25:0] ^ TYPICAL), .q(cal));
   vn_store #(.WORDS(1), .W(4))  u_loop  (.clk(clk), .rst_n(rst), .we(reg_we && reg_addr == 5'h06), .d(reg_wdata[3:0]), .held(reg_wdata[3:0]), .q(loop));
   vn_store #(.WORDS(4), .W(9))  u_entry (.clk(clk), .rst_n(rst), .we(is_entry ? 4'd1 << reg_addr[1:0] : 4'd0), .d(reg_wdata[8:0]),
