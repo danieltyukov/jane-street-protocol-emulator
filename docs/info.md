@@ -40,8 +40,9 @@ counted; what comes after those is not a word.
 | `818` | time of the first late action |
 | `81c` | the clock counter |
 
-In the memories the address counts up with every word; at a register it stays. The host gets the turns that the threads leave:
-data memory cannot be reached while all four threads load and store without a pause for more than 30 instructions.
+In the memories the address counts up with every word; at a register it stays. The host gets the turns that the threads leave.
+While all four threads load or store without any other instruction in between, that is none: after 14 such instructions in a row the
+first word of a read may be an old one (at the highest clock for reading; a slower one allows more), and after 30 a write may get lost.
 
 ## How to test
 

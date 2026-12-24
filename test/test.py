@@ -141,6 +141,33 @@ async def memories_through_the_host(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(loads=[14, 30])
+async def busy_memory(dut, loads):
+    """Four threads that load without a pause leave the host a turn only now and then. The limits of docs/info.md: a read is right
+    behind 14 such instructions, and a write arrives behind 30, also if its frame has ended before its turn came."""
+    code = "\n".join(f"        ld r{i % 4 + 1}, [r0 + {i}]" for i in range(loads))
+    w = await Chip(dut).open(assemble(
+        "\n".join(f".thread {t}\n        li r0, 0\n        beq r0, r0, again" for t in range(4))
+        + f"\nagain:\n{code}\n        beq r0, r0, again"))
+    rng, have = random.Random(2), [i * 0x01010101 for i in range(64)]
+    await w.host.stop(0, 1, 2, 3)
+    await w.host.write(0x440, *have)
+    await w.host.start(0, 1, 2, 3)
+    for i in range(24):
+        await w._clocks(rng.randrange(4 * loads + 8))
+        at, new = rng.randrange(60), [rng.getrandbits(32) for _ in range(1 + i % 3)]
+        await w.host.write(0x440 + at, *new)
+        have[at:at + len(new)] = new
+        if loads == 14:
+            await w._clocks(60 + rng.randrange(64))
+            at = rng.randrange(60)
+            assert await w.host.read(0x440 + at, 3) == have[at:at + 3], f"read {i}"
+    await w._clocks(4 * loads)
+    await w.host.stop(0, 1, 2, 3)
+    assert await w.host.read(0x440, 64) == have
+
+
+@cocotb.test()
 async def status_word(dut):
     """Every bit of the status, and the output pin that shows the same, before and after what it reports."""
     prog = assemble("""
