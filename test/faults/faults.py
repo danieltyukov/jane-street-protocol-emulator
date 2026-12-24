@@ -158,20 +158,24 @@ def check(fault, chip):
             r = subprocess.run(["vvp", "-n", f"{d}/w"], capture_output=True, text=True, timeout=120)
             if not re.search(r"^PASS", r.stdout, re.M):
                 return "caught", "a long pause"
-            for first, seeds in ((1, 4), (5, 20), (25, 200)):
-                r = subprocess.run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first), "--seeds",
-                                    str(seeds), "--cycles", "3000" if seeds < 25 else "6000", "--detailed", "0", "--jobs", "1"],
-                                   capture_output=True, text=True, timeout=1800)
-                if r.returncode and "programs agree" not in r.stdout:
-                    raise RuntimeError(f"the random programs did not run: {tail(r.stderr)}")
-                if r.returncode:
-                    return "caught", f"random programs {first} to {first + seeds - 1}"
+            work = pathlib.Path(d) / "chip"
             if chip:
-                work = pathlib.Path(d) / "chip"
                 shutil.copytree(ROOT / "test", work, ignore=shutil.ignore_patterns("sim_build", "__pycache__"))
                 for folder in ("tools", "programs"):                      # the tests look for these above themselves
                     (pathlib.Path(d) / folder).symlink_to(ROOT / folder)
-                for some, limit in ((QUICK, 600), ("", 5400)):
+            # quick ones first, whichever kind they are
+            for step in ((1, 4), (5, 20), (QUICK, 1800), (25, 200), ("", 10800)):
+                if isinstance(step[0], int):
+                    first, seeds = step
+                    r = subprocess.run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first),
+                                        "--seeds", str(seeds), "--cycles", "3000" if seeds < 25 else "6000", "--detailed", "0", "--jobs", "1"],
+                                       capture_output=True, text=True, timeout=1800)
+                    if r.returncode and "programs agree" not in r.stdout:
+                        return "error", f"the random programs did not run: {tail(r.stderr)}"
+                    if r.returncode:
+                        return "caught", f"random programs {first} to {first + seeds - 1}"
+                elif chip:
+                    some, limit = step
                     r = subprocess.run(["make", "-f", "Makefile", f"PWD={work}", f"SRC_DIR={src}"], cwd=work, capture_output=True,
                                        text=True, timeout=limit, env={**os.environ, "COCOTB_TEST_FILTER": some, "COCOTB_MAX_FAILURES": "1"})
                     failed = re.findall(r"\*\* (?:test\.)?(\S+)\s+FAIL", r.stdout + r.stderr)
@@ -201,25 +205,30 @@ def main():
     out = pathlib.Path(a.args[0])
     out.mkdir(parents=True, exist_ok=True)
     table = out / "results.tsv"
-    done = {int(x.split("\t")[0]) for x in table.read_text().splitlines()} if table.exists() else set()
+    rows = [x.split("\t") for x in table.read_text().splitlines()] if table.exists() else []
+    done = {int(r[0]) for r in rows if r[1] != "error"}
     wanted = set(range(len(every)))
     if a.only:
         wanted = {k for r in a.only.split(",") for k in range(int(r.split("-")[0]), int(r.split("-")[-1]) + 1)}
 
-    verdict, by = check(None, a.chip)
-    if verdict != "not caught":
-        sys.exit(f"the design as it is fails: {by}")
-    print("the design as it is passes", flush=True)
-
     def one(n):
-        verdict, by = check(every[n], a.chip)
+        try:
+            verdict, by = check(every[n], a.chip)
+        except Exception as e:                       # one that is not caught here would cancel all that still wait
+            verdict, by = "error", tail(f"{type(e).__name__}: {e}")
         name, i, rule, old, new = every[n]
         with table.open("a") as f:
             f.write(f"{n}\t{verdict}\t{by}\t{name}:{i + 1}\t{rule}\t{old.strip()}\t{new.strip()}\n")
     with ThreadPoolExecutor(a.jobs) as pool:
+        whole = pool.submit(check, None, a.chip)     # if the design as it is fails, no verdict means anything
         list(pool.map(one, sorted(wanted - done)))
+        verdict, by = whole.result()
+    if verdict != "not caught":
+        sys.exit(f"the design as it is fails: {by}")
+    print("the design as it is passes")
     rows = [x.split("\t") for x in table.read_text().splitlines()]
-    print({v: sum(r[1] == v for r in rows) for v in ("caught", "not caught", "invalid")})
+    last = {r[0]: r[1] for r in rows}                # an error is tried again in the next run
+    print({v: sum(x == v for x in last.values()) for v in ("caught", "not caught", "invalid", "error")})
 
 
 if __name__ == "__main__":
