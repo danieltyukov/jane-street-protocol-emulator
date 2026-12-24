@@ -74,13 +74,14 @@ class World:
         self.threads = [Thread(i) for i in range(4)]
         self.mail = [deque() for _ in range(4)]
         self.from_host, self.to_host = self.mail[0], deque()
-        self.mode = ["pp"] * 8                         # pp, od or in
+        self.mode = ["pp"] * 8                         # pp, od, in, or tri: driven while pin ^ 1 is high
         self.skew = [0] * 8
         self.out = [1] * 8                             # what the chip drives
         self.ext = [None] * 8                          # what an outside device drives: 0, 1 or None
         self.pull = [1] * 8
         self.wave = [[(0, 1)] for _ in range(8)]       # every level change of every pin
         self.pin_queue = [deque() for _ in range(8)]   # (clock to leave, fraction, value)
+        self.sent = [1] * 8                            # the last level that left each queue
         self.slips = [[] for _ in range(8)]            # clocks in which an edge left later than asked
         self.watchers = []
         self.trace = None                              # list of finished instructions, if set to []
@@ -150,7 +151,8 @@ class World:
         self._settle(pin)
 
     def _settle(self, pin):
-        ours = {"pp": self.out[pin], "od": None if self.out[pin] else 0, "in": None}[self.mode[pin]]
+        ours = {"pp": self.out[pin], "od": None if self.out[pin] else 0, "in": None,
+                "tri": self.out[pin] if self.out[pin ^ 1] else None}[self.mode[pin]]
         both = [x for x in (ours, self.ext[pin]) if x is not None]
         new = min(both) if both else self.pull[pin]
         if new == self.wave[pin][-1][1]:
@@ -198,8 +200,9 @@ class World:
             q = self.pin_queue[p]
             if q and signed(q[0][0] - c, 24) <= 0:
                 when, frac, v = q.popleft()
-                if when != c & 0xFFFFFF:
+                if when != c & 0xFFFFFF and v != self.sent[p]:
                     self.slips[p].append(c)
+                self.sent[p] = v
                 self.at((c + PLACE) * UNITS + frac, self._apply, p, v)
         later = []
         for t in self.threads:
@@ -231,6 +234,8 @@ class World:
     def _apply(self, pin, value):
         self.out[pin] = value
         self._settle(pin)
+        if self.mode[pin ^ 1] == "tri":
+            self._settle(pin ^ 1)
 
     def _push_action(self, t, mask, value, two=False, bit=0):
         time, soonest = t.T, (self.cycle + LEAD) * UNITS & M32
@@ -324,6 +329,9 @@ class World:
             t.sampler(self.cycle + 1, next=t.T + self._mid(t), todo=count)
             t.got, t.data, t.msb, t.started = 0, 0, msb, self.cycle + 1
             t.moves = bool(not tx and (stuff or t.cfg[11] & 7))
+            if tx and stuff and t.rx_run >= stuff:                 # the stuff bit we owed went out before this start
+                t.rx_run, t.rx_last = int(equal), t.rx_last ^ 1
+                t.rx_line ^= code == 1
             self._plan(t, self.cycle + 2)
         parks = tx and sck >> 3 & 1 and not sck >> 5 & 1
         km = 1 << (sck & 7) if sck >> 3 & 1 else 0
@@ -452,7 +460,8 @@ class World:
                         if ceil_clock(when) + SEEN > self.cycle:
                             self._see(t, p, when, level)
             elif i == 7:
-                t.run, t.rx_run, t.rx_last = 0, 0, 1
+                t.run, t.last, t.level = 0, 1, 1
+                t.rx_run, t.rx_last, t.rx_line = 0, 1, 1
         elif name in ("send", "both", "recv"):
             if not self._bits(t, a, imm & 63, name != "recv", name != "send", imm >> 6 & 1):
                 return None

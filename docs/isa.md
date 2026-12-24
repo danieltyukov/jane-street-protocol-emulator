@@ -1,12 +1,11 @@
 # Vernier: instruction set
 
-Status: first complete draft, 24 December 2026. The assembler, the reference model and the RTL are written from
-this page. Where they disagree, this page decides or is corrected.
+The assembler, the reference model and the RTL are written from this page.
 
 ## What a program sees
 
 - Four threads. Each runs one instruction every four clocks (15 million a second at 60 MHz).
-- Program memory: 1024 words of 32 bits, shared. Data memory: 256 words of 32 bits, shared.
+- Program memory: 512 words of 32 bits, shared. Data memory: 256 words of 32 bits, shared.
 - Eight registers of 32 bits per thread, `r0` to `r7`. All are ordinary registers.
 - `T`, the thread's time cursor.
 - Eight protocol pins, `p0` to `p7`.
@@ -40,7 +39,7 @@ Shifts use the low five bits of their second operand.
 | Op | Form | Effect |
 |---|---|---|
 | 0 | `halt` | stops the thread and raises its done flag |
-| 5 | `beq/bne/blt/bge/bltu/bgeu ra, rb or constant, target` | condition in rd, target in imm[9:0]. With imm[10] set, the second operand is the signed 10-bit constant {rb, imm[17:11]} |
+| 5 | `beq/bne/blt/bge/bltu/bgeu ra, rb or constant, target` | condition in rd, target in imm[8:0]. With imm[10] set, the second operand is the signed 10-bit constant {rb, imm[17:11]} |
 | 6 | `jal rd, target` | rd = address of the next instruction |
 | 7 | `jr ra` | |
 
@@ -76,12 +75,14 @@ A pin in open-drain mode is released by driving it to 1.
 
 | Op | Form | Effect |
 |---|---|---|
-| 21 | `send ra, n` | sends n bits of ra (1 to 32) from T on, one per bit period, in the configured line code. T moves to the end of the last bit |
+| 21 | `send ra, n` | sends n bits of ra (1 to 32) from T on, one per bit period, in the configured line code, least significant bit first. T moves to the end of the last bit. n is in imm[5:0] |
 | 22 | `recv n` | takes n samples from T on, one per bit period, half a period into each bit. T moves as in `send` |
 | 23 | `both ra, n` | sends and receives over the same n bits |
-| 24 | `get rd` | waits for the samples of the last `recv` or `both` |
+| | `sendm`, `recvm`, `bothm` | the same with the most significant bit first, imm[6] set. They send bits n-1 to 0 of ra |
+| 24 | `get rd` | waits for the samples of the last `recv` or `both`, in the n low bits of rd |
 
-`send` returns once its bits are queued, so a program can prepare the next word while this one leaves.
+`send` returns once its bits are queued, so a program can prepare the next word while this one leaves. A thread's
+queue holds three actions (a `pin`, or one bit of a `send`), and an instruction that finds it full waits.
 
 ### Host and threads
 
@@ -104,20 +105,23 @@ Unused operation codes stop the thread and set its fault flag.
 | 1 | `data` | pin that `send` drives (bits 2:0), complement pin (6:4) and its enable (7) |
 | 2 | `clock` | clock pin (2:0), enable (3), idle level (4), phase (5) |
 | 3 | `timed` | bits 2:0: pin on the thread's edge timer. Bit 3: the timer collects edges. Bits 6:4: pin that `recv` samples. When both are the same pin the sample is taken at its exact time, otherwise at the nearest clock |
-| 4 | `code` | 0 plain, 1 toggle on zero (NRZI), 2 Manchester, 3 pulse width. Bit 4: most significant bit first |
+| 4 | `code` | 0 plain, 1 toggle on zero (NRZI), 2 Manchester, 3 pulse width |
 | 5 | `high0` | pulse width of a 0 in 1/256 clock |
 | 6 | `high1` | pulse width of a 1 in 1/256 clock |
-| 7 | `stuff` | bits 3:0: insert a bit after this many. Bit 4: count equal bits (CAN) instead of ones (USB) |
-| 8 | `poly` | CRC polynomial |
-| 9 | `crc` | CRC value: write to start, and read back with `ld` at address 0x100 |
-| 10 | `crclen` | bits 5:0: CRC width, 1 to 32. Bits 7:6: what feeds it: 0 nothing, 1 the bits `send` and `both` put out, 2 the bits received |
+| 7 | `stuff` | bits 3:0: insert a bit after this many. Bit 4: count equal bits (CAN) instead of ones (USB). Writing it also starts the line afresh: no bits counted, level 1 |
+| 8 | `poly` | CRC polynomial, in the top bits of the word: write `top(0x1021, 16)` for a 16-bit one |
+| 9 | `crc` | CRC value, in the top bits likewise. Write it to start, and read it back with `ld` at address 0x100 |
+| 10 | `feed` | what goes into the CRC: 0 nothing, 1 the bits `send` and `both` put out, 2 the bits received |
 | 11 | `follow` | clock recovery while receiving on the timed pin: every edge moves the next sample by its error divided by 2^(follow - 1). 0: off |
+
+`cfg` waits until it cannot disturb work in progress: until the receiver is idle, and for the settings that shape
+the bits going out (0 to 2 and 4 to 7) also until the thread's queue is empty.
 
 ## Settings, per pin, written by the host
 
 | Name | Meaning |
 |---|---|
-| `mode` | input, push-pull or open drain |
+| `mode` | 0 input, 1 push-pull, 2 open drain, 3 push-pull while the output of the neighbour pin (0 with 1, 2 with 3 and so on) is high and off while it is low. The neighbour can itself be an input, or drive the direction pin of a line driver |
 | `skew` | signed, up to 4 clocks either way in 1/256 clock. Moves every edge of the pin. The running program does not notice |
 
 ## What can go wrong, and how it shows

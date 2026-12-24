@@ -371,7 +371,7 @@ module vn_core #(parameter integer LEAD = 10) (
             5'd4:  c_code[t]   <= c_v[2:0];
             5'd5:  c_high0[t]  <= c_v[19:0];
             5'd6:  c_high1[t]  <= c_v[19:0];
-            5'd7:  begin c_stuff[t] <= c_v[4:0]; run[t] <= 4'd0; end
+            5'd7:  begin c_stuff[t] <= c_v[4:0]; run[t] <= 4'd0; last[t] <= 1'b1; level[t] <= 1'b1; end
             5'd8:  c_poly[t]   <= c_v;
             5'd10: c_feed[t]   <= c_v[1:0];
             5'd11: c_follow[t] <= c_v[2:0];

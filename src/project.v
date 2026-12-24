@@ -168,9 +168,9 @@ module tt_um_danieltyukov_protocol_emulator (
     default:  reg_rdata = 32'd0;
   endcase
 
-  // ---- pads. Mode 0: input, 1: push-pull, 2: open drain
+  // ---- pads. Mode 0: input, 1: push-pull, 2: open drain, 3: push-pull while the neighbour's output is high
   generate for (g = 0; g < 8; g = g + 1) begin : g_pad
-    assign pp[g] = mode[2*g+:2] == 2'd1;
+    assign pp[g] = mode[2*g] && (!mode[2*g+1] || y[g ^ 1]);
     assign od[g] = mode[2*g+:2] == 2'd2;
     assign uio_out[g] = y[g] & ~od[g];
     assign uio_oe[g]  = pp[g] | (od[g] & ~y[g]);

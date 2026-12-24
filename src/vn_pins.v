@@ -120,11 +120,12 @@ module vn_pins #(parameter integer PS = 220) (
     wire        fire = cnt != 3'd0 && (togo[4] || togo == 5'd0);
     wire [2:0]  rest = cnt - {2'd0, fire};
     assign pin_full[p] = cnt[2];
-    assign slip[p] = fire && togo[4];
+    reg         was;                 // a late action that changes nothing is no late edge
+    assign slip[p] = fire && togo[4] && f[0][0] != was;
     integer j;
     always @(posedge clk or negedge rst_n)
-      if (!rst_n) cnt <= 3'd0;
-      else        cnt <= rest + {2'd0, in_v};
+      if (!rst_n) begin cnt <= 3'd0; was <= 1'b1; end
+      else begin cnt <= rest + {2'd0, in_v}; if (fire) was <= f[0][0]; end
     always @(posedge clk or negedge rst_n)
       if (!rst_n) for (j = 0; j < 4; j = j + 1) f[j] <= 14'd0;
       else for (j = 0; j < 4; j = j + 1)

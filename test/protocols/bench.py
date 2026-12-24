@@ -42,6 +42,10 @@ class ModelBench(World):
     def send(self, words, thread=0):
         self.mail[thread].extend(words)
 
+    async def store(self, words, address=0):
+        """The host fills data memory."""
+        self.dmem[address:address + len(words)] = words
+
     def _collect(self):
         while self.to_host:
             thread, word = self.to_host.popleft()

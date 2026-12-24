@@ -9,9 +9,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      - name: Install iverilog and sigrok, whose decoders judge the protocol tests
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog sigrok-cli
 
       # Set Python up and install cocotb
       - name: Setup python
@@ -23,7 +23,16 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Run tests
+      - name: Blocks, with broken versions that must be caught
+        run: ./test/unit/run.sh
+
+      - name: Protocols on the reference model
+        run: python -m pytest -q test/model
+
+      - name: Random programs, chip against model
+        run: python test/lockstep/run.py --seeds 60 --cycles 3000 --jobs 4
+
+      - name: Protocols on the chip
         run: |
           cd test
           make clean

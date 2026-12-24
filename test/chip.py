@@ -113,6 +113,9 @@ class Chip:
         await self._clocks(5)
         return got
 
+    async def store(self, words, address=0):
+        await self.host.write(0x400 + address, *words)
+
     def send(self, words, thread=0):
         self.queue[thread].extend(words)
 

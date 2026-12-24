@@ -4,14 +4,16 @@
 The same scenarios run on the reference model in test/model. This file also runs on the gate-level netlist.
 """
 import pathlib
+import shutil
 import sys
+import tempfile
 
 import cocotb
 
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, uart  # noqa: E402
+from protocols import buses, decoded, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 
 
@@ -45,3 +47,27 @@ async def spi(dut, mode):
 @cocotb.test()
 async def i2c(dut):
     await buses.i2c(Chip(dut), stretch=5e-6)
+
+
+SHORT = [c for c in decoded.CASES if not c.slow]
+
+
+@cocotb.test()
+@cocotb.parametrize(case=[c.name for c in SHORT])
+async def sigrok(dut, case):
+    """Judged by sigrok's decoders where they are installed, and by the device models in any case."""
+    case = next(c for c in SHORT if c.name == case)
+    w = await decoded.run(Chip(dut), case)
+    if shutil.which("sigrok-cli"):
+        with tempfile.TemporaryDirectory() as tmp:
+            assert decoded.decode(w, case, pathlib.Path(tmp)) == case.expect
+
+
+@cocotb.test()
+async def ethernet(dut):
+    await decoded.ethernet(Chip(dut))
+
+
+@cocotb.test()
+async def can_arbitration(dut):
+    await decoded.can_arbitration(Chip(dut))

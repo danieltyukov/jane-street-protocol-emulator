@@ -112,6 +112,11 @@ module vn_rx (
       if (start) begin
         next <= start_time; todo <= start_count; got <= 6'd0; data <= 32'd0; msb <= start_msb;
         moves <= start_only && (stuff[3:0] != 4'd0 || follow != 3'd0);
+        if (!start_only && extra) begin      // `both`: the stuff bit we owed went out before this start
+          run  <= {3'd0, stuff[4]};
+          last <= ~last;
+          line <= line ^ (code == 3'd1);
+        end
       end else begin
         next <= next + {8'd0, due ? period : 24'd0} + {{8{pull[23]}}, pull};
         if (due) begin
@@ -125,8 +130,8 @@ module vn_rx (
           data <= msb ? {data[30:0], v} : {v, data[31:1]};
         end
       end
-      if (clear) begin todo <= 6'd0; line <= 1'b1; pull <= 24'd0; end
-      if (clear || stuff_clear) begin run <= 4'd0; last <= 1'b1; end
+      if (clear) begin todo <= 6'd0; pull <= 24'd0; end
+      if (clear || stuff_clear) begin run <= 4'd0; last <= 1'b1; line <= 1'b1; end
     end
 endmodule
 `default_nettype wire

@@ -55,8 +55,8 @@ class Assembler:
             if n.id not in self.symbols:
                 raise AsmError(f"unknown name '{n.id}'")
             return self.symbols[n.id]
-        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
-            return -self._eval(n.operand)
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            return self._eval(n.operand) * (-1 if isinstance(n.op, ast.USub) else 1)
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Invert):
             return ~int(self._eval(n.operand))
         if isinstance(n, ast.BinOp) and type(n.op) in BINARY:

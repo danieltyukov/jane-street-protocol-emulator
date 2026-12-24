@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 from conftest import needs_sigrok
-from protocols import buses, uart
+from protocols import buses, decoded, uart
 from protocols.bench import ModelBench
 from protocols.devices import seconds, sigrok, uart_receive
 
@@ -61,3 +61,18 @@ def test_i2c_nobody_home():
 def test_i2c_sigrok(tmp_path):
     got = sigrok(run(buses.i2c), dict(scl=0, sda=1), "i2c:scl=scl:sda=sda", "i2c=data-write:data-read", tmp_path)
     assert [int(x.split()[-1], 16) for x in got] == [0x10, 0xDE, 0xAD, 0x10, 0xDE, 0xAD]
+
+
+@needs_sigrok
+@pytest.mark.parametrize("case", decoded.CASES, ids=repr)
+def test_decoded(case, tmp_path):
+    got = decoded.decode(run(decoded.run, case), case, tmp_path)
+    assert got == case.expect
+
+
+def test_ethernet():
+    run(decoded.ethernet)
+
+
+def test_can_arbitration():
+    run(decoded.can_arbitration)

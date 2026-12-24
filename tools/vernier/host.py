@@ -11,7 +11,7 @@ IMEM, DMEM, REGS = 0x000, 0x400, 0x800
 ID, RUN, FLAGS, FIFO, CAL, LOOP, ENTRY, MAIL, PIN, LATE, NOW = (REGS + x for x in (
     0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x0C, 0x10, 0x18, 0x1C))
 IDENTITY = 0x564E5231
-MODE = {"in": 0, "pp": 1, "od": 2}
+MODE = {"in": 0, "pp": 1, "od": 2, "tri": 3}
 
 
 def sync(coroutine):
