@@ -125,6 +125,11 @@ it can see, for example that data on I2C does not change while the clock is high
 
 That a judge can say no is tested too: a UART receiver 12 % off the rate must refuse the text.
 
+The computer behind the chip can be the slow part. So the 65 newest protocol tests run with four different hosts: one that answers at
+once, two that need 45 us or 0.5 ms for every word they send, and one that sends at once but takes a word only every 45 us, so that
+they pile up in the chip. MIL-STD-1553 and a 3 MHz data stream bring words faster than that last host takes them, and nothing can
+make the other side wait. There the chip has to raise its `lost` flag, and does.
+
 ## What the tests found
 
 Four of the defects these methods exposed, all of them fixed:

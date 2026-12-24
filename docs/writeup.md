@@ -66,8 +66,8 @@ so each pin first times its own edges, and the differences are taken out.
 Nobody can say what the codec's true limits are, so the method was also tried where the answer is known. A CAN controller's registers say
 when in a bit it looks at the bus. The chip finds that moment from outside, by moving one edge until the controller reads the other value.
 It did so for 13 register settings, five times each, and was never more than 3.3 ns off. The controller is one of four in the processor side of the
-FPGA's own Zynq. The chip has also exchanged CAN frames, UART characters, I2C and SPI transfers with them, as controller and as target,
-and won and lost 100 arbitrations against the CAN controller. [How](../fpga/README.md#four-more-controllers-and-a-known-answer)
+FPGA's own Zynq. The chip has also exchanged CAN frames, UART characters, I2C and SPI transfers with them, as controller and as target.
+In 100 arbitrations with the CAN controller the lower identifier won each time. [How](../fpga/README.md#four-more-controllers-and-a-known-answer)
 
 The same codec has also been used for what it is made for. Two programs run at once, one on its SPI port and one on its I2S port, and the chip
 plays a tone, records it again and turns the volume down meanwhile. Told to play 3, 6, 12 and 18 dB softer, the codec comes back 3.1 to 3.4,
@@ -112,7 +112,8 @@ in all 19 cases, but no test would have said so if it had not been. [How it was 
   inside the chip. The measurement above was made on an FPGA without that path.
 - Bits shorter than about four clocks do not fit, nor buses of more than eight wires. The fastest signals tested are SPI at 15 MHz,
   USB at 12 Mbit/s and Ethernet at 10 Mbit/s, in simulation.
-- Only I2C, SPI and I2S have met a real device, and it was one chip. Every other protocol is judged in simulation.
+- I2C, SPI and I2S have met one real device outside the FPGA, the codec. CAN, UART, I2C and SPI have met the controllers of the Zynq, over wires inside
+  that chip. Every other protocol is judged in simulation.
 
 ## The layout
 

@@ -5,6 +5,7 @@
 ; Back come the words of the remote terminal, the status word first. Then 0x10000 and the result: 0 right, 1 no answer within 15 us,
 ; 2 a wrong answer (sync, code, parity, address, number of words), 3 an answer outside of 4 to 12 us. Bits 31:20 of
 ; it are the response time in clocks, from the middle of the last bit sent to the middle of the first sync, as the standard counts it.
+; An answer brings a word every 20 us, and the chip keeps four for the host. If the host is slower, the lost flag tells.
 .clock 60MHz
 .equ TX 0                        ; pin numbers
 .equ TXN 1

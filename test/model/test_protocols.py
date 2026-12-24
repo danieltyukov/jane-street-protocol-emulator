@@ -213,7 +213,25 @@ class SlowerHost(SlowHost):
     latency = 0.5e-3
 
 
-@pytest.mark.parametrize("host", [SlowHost, SlowerHost])
+class LateHost(ModelBench):
+    """Sends at once, but takes only one word every 45 us, so the words for it pile up in the chip."""
+    latency, due = 45e-6, 0
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.look()
+
+    def look(self, *_):
+        self.later(self.now + self.units(5e-6), self.look)
+
+    def _collect(self):
+        if self.to_host and self.now >= self.due:
+            thread, word = self.to_host.popleft()
+            self.words[thread].append(word)
+            self.due = self.now + self.units(self.latency)
+
+
+@pytest.mark.parametrize("host", [SlowHost, SlowerHost, LateHost])
 @pytest.mark.parametrize("name", drawn.CASES)
 def test_drawn_by_lot_with_a_slow_host(name, host):
     asyncio.run(drawn.CASES[name](host))

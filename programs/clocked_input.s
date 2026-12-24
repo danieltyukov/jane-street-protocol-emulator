@@ -3,7 +3,7 @@
 ; The other side has a clock of its own, up to 3 MHz. It may run all the time or only with the data, and words may follow each
 ; other without a pause. Within a word it has to be steady and within 1 % of RATE: only the first edge is looked at, and from its
 ; time, which is known to a fraction of a clock, the chip places the other samples. (For a clock four times as fast that never
-; stops see ac97.s.)
+; stops see ac97.s.) The chip keeps four words for the host. If the host falls further behind, the lost flag tells.
 .clock 60MHz
 .equ RATE 3000000
 .equ WIDTH 32                    ; 2 to 32
