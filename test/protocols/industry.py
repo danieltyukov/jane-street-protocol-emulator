@@ -258,6 +258,73 @@ async def ssi(bench):
     return w
 
 
+# -- DCC: https://www.nmra.org/sites/default/files/s-91-2004-07.pdf (S-9.1, the bits) and
+#    https://www.nmra.org/sites/default/files/s-92-2004-07.pdf (S-9.2, the packets, with the example of figure 1)
+
+def dcc_packets(w, start):
+    """A decoder on the rails: tells ones from zeros by the length of both halves, and finds packets behind their preambles."""
+    edges = [[t / w.units(1) for t, _ in w.wave[pin] if t >= start] for pin in (0, 1)]
+    pairs = list(zip(edges[0][1:], edges[1]))                         # the very first edge only switches the power on
+    assert len(edges[0]) == len(edges[1]) + 1 and all(abs(a - b) <= 2 * w.grid for a, b in pairs), "opposite outputs"
+    halves = [b - a for a, b in zip(edges[0], edges[0][1:])]
+    kinds = [1 if 55e-6 <= h <= 61e-6 else 0 if 95e-6 <= h <= 9900e-6 else None for h in halves]
+    assert None not in kinds, "a half that is neither a one nor a zero"
+    bits = []
+    for i in range(0, len(halves) - 1, 2):
+        assert kinds[i] == kinds[i + 1] and (not kinds[i] or abs(halves[i] - halves[i + 1]) <= 3e-6), "two halves of one bit"
+        bits.append((kinds[i], edges[0][i], edges[0][i + 2]))
+    packets, ones, i = [], 0, 0
+    while i < len(bits):
+        if bits[i][0]:
+            ones, i = ones + 1, i + 1
+            continue
+        assert ones >= 14, "a preamble of 14 ones"
+        begin, data = bits[i][1], []
+        while i + 9 < len(bits) and not bits[i][0]:
+            data.append(sum(b << 7 - k for k, (b, _, _) in enumerate(bits[i + 1:i + 9])))
+            i += 9
+        if i + 9 >= len(bits) and not bits[i][0]:
+            break                                                     # still on its way
+        ones, i = 0, i + 1
+        check = 0
+        for byte in data:
+            check ^= byte
+        assert len(data) >= 3 and not check, "error detection byte"
+        packets.append((begin, bits[i - 1][2], bytes(data[:-1])))
+    return packets
+
+
+async def dcc(bench):
+    w = await bench.open(program("dcc"))
+    example, other, idle = bytes([0x37, 0x74]), bytes([0xC1, 0x23, 0x3F, 0x85]), bytes([0xFF, 0x00])
+    place = lambda data: [int.from_bytes(data.ljust(4, b"\0"), "big"), len(data)]
+    await w.play(10e-6)
+    start = w.now
+    assert not w.level(0) and not w.level(1), "no power yet"
+    await w.store(place(example))                                     # locomotive 55 forward at step 6, as in figure 1
+    w.send([0])
+    packets = lambda: dcc_packets(w, start)
+    if w.grid:                                                        # the simulated chip needs a minute for every packet
+        await w.play(6.4e-3)
+        assert [p[2] for p in packets()] == [example] and not await w.flags()
+        return w
+    await w.play(25e-3 + w.latency)
+    await w.store(place(other), 6)                                    # another one with a long address, in the fourth place
+    await w.play(45e-3)
+    await w.store([0], 1)                                             # and the first one leaves
+    await w.play(40e-3)
+    seen = packets()
+    assert [p[2] for p in seen[:4]] == [example, idle] * 2 and other in [p[2] for p in seen[4:7]]
+    assert {p[2] for p in seen[-4:]} == {other, idle}
+    for one, two in zip(seen, seen[1:]):
+        assert two[0] - one[0] < 30e-3 and idle in (one[2], two[2])
+    for data in (example, other):
+        times = [(begin, end) for begin, end, d in seen if d == data]
+        assert len(times) >= 3 and all(b[0] - a[1] >= 5e-3 for a, b in zip(times, times[1:])), "5 ms for the decoder"
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
-         "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi}
+         "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc}
