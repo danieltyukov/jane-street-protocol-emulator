@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -132,6 +133,18 @@ PROOFS = ("vn_placer", "vn_store")               # these need sby and z3
 QUICK = "'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|status_word|memories|busy_memory|word_stays|answer|promise/case=[0-4]'"
 
 
+def run(command, timeout, **where):
+    """Like subprocess.run, but a command that takes too long ends together with everything it has started."""
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, **where)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        raise
+    return subprocess.CompletedProcess(command, p.returncode, out, err)
+
+
 def tail(text):
     words = [x for x in text.strip().split("\n") if x.strip()]
     return (words[-1] if words else "")[:120].replace("\t", " ")
@@ -152,19 +165,19 @@ def check(fault, chip):
                 subprocess.run(["iverilog", "-g2012", "-P", f"tb_{block}.PS={ps}", "-P", f"tb_{block}.{extra}", "-o", f"{d}/u",
                                 str(src / "vn_line.v"), str(src / f"vn_{block}.v"), str(ROOT / f"test/unit/tb_{block}.v")], check=True,
                                capture_output=True)
-                r = subprocess.run(["vvp", "-n", f"{d}/u"], capture_output=True, text=True, timeout=120)
+                r = run(["vvp", "-n", f"{d}/u"], 120)
                 if not re.search(r"^PASS", r.stdout, re.M):
                     return "caught", f"unit bench, {ps} ps {extra}"
             if shutil.which("sby") and (fault is None or fault[0][:-2] in PROOFS):
                 for block in [x for x in PROOFS if fault is None or fault[0] == f"{x}.v"]:
-                    r = subprocess.run([str(ROOT / "test/formal/run.sh"), str(src), block], capture_output=True, text=True, timeout=900)
+                    r = run([str(ROOT / "test/formal/run.sh"), str(src), block], 900)
                     if r.returncode == 2:                                 # sby has a counterexample
                         return "caught", "proof"
                     if r.returncode and fault is None:                    # with a fault, the other tests go on
                         return "error", f"the proof did not run: {tail(r.stdout + r.stderr)}"
             subprocess.run(["iverilog", "-g2012", "-DVN_FAST", "-P", "tb_pause.JUMPS=5", "-s", "tb_pause", "-o", f"{d}/w", *design,
                             str(ROOT / "test/unit/tb_pause.v")], check=True, capture_output=True)
-            r = subprocess.run(["vvp", "-n", f"{d}/w"], capture_output=True, text=True, timeout=120)
+            r = run(["vvp", "-n", f"{d}/w"], 120)
             if not re.search(r"^PASS", r.stdout, re.M):
                 return "caught", "a long pause"
             work = pathlib.Path(d) / "chip"
@@ -176,17 +189,16 @@ def check(fault, chip):
             for step in ((1, 4), (5, 20), (QUICK, 1800), (25, 200), ("", 10800)):
                 if isinstance(step[0], int):
                     first, seeds = step
-                    r = subprocess.run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first),
-                                        "--seeds", str(seeds), "--cycles", "3000" if seeds < 25 else "6000", "--detailed", "0", "--jobs", "1"],
-                                       capture_output=True, text=True, timeout=1800)
+                    r = run([sys.executable, str(ROOT / "test/lockstep/run.py"), "--src", str(src), "--first", str(first), "--seeds",
+                             str(seeds), "--cycles", "3000" if seeds < 25 else "6000", "--detailed", "0", "--jobs", "1"], 1800)
                     if r.returncode and "programs agree" not in r.stdout:
                         return "error", f"the random programs did not run: {tail(r.stderr)}"
                     if r.returncode:
                         return "caught", f"random programs {first} to {first + seeds - 1}"
                 elif chip:
                     some, limit = step
-                    r = subprocess.run(["make", "-f", "Makefile", f"PWD={work}", f"SRC_DIR={src}"], cwd=work, capture_output=True,
-                                       text=True, timeout=limit, env={**os.environ, "COCOTB_TEST_FILTER": some, "COCOTB_MAX_FAILURES": "1"})
+                    r = run(["make", "-f", "Makefile", f"PWD={work}", f"SRC_DIR={src}"], limit, cwd=work,
+                            env={**os.environ, "COCOTB_TEST_FILTER": some, "COCOTB_MAX_FAILURES": "1"})
                     failed = re.findall(r"\*\* (?:test\.)?(\S+)\s+FAIL", r.stdout + r.stderr)
                     if failed or r.returncode or "TESTS=" not in r.stdout + r.stderr:
                         return "caught", "chip: " + (", ".join(failed)[:200] or "no result")
