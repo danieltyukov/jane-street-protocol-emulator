@@ -599,5 +599,82 @@ async def psx_pad(bench):
     return w
 
 
+# -- S.BUS: Futaba publishes no description. This follows three that agree with one another:
+#    https://github.com/uzh-rpg/rpg_quadrotor_control/wiki/SBUS-Protocol, https://sigrok.org/wiki/Protocol_decoder:Sbus_futaba and
+#    https://github.com/bolderflight/sbus. The channels of the first frame and their 22 bytes are the example of
+#    https://github.com/johnelliott/go-sbus (whose flags are the other way round, so they are not taken from there).
+
+SBUS_CHANNELS = [0, 0, 0x7FF, 0, 0, 0, 0, 0x400, 0, 0, 0x720, 0, 0, 0xFF, 0, 0]
+SBUS_BYTES = bytes([0, 0, 0b11000000, 0b11111111, 1, 0, 0, 0, 0, 0, 0b10000000, 0, 0, 0, 0b11001000, 1, 0, 0b10000000, 0b1111111, 0, 0, 0])
+
+
+def sbus_frame(channels, flags):
+    """Channel 1 first, lowest bit first, without gaps."""
+    bits = sum((bits_of(c, 11) for c in channels), [])
+    return bytes([0x0F, *(word_of(bits[i:i + 8]) for i in range(0, 176, 8)), flags, 0])
+
+
+def sbus_words(channels, flags):
+    return [a | b << 11 for a, b in zip(channels[::2], channels[1::2])] + [flags]
+
+
+def sbus_read(w, pin, start):
+    """The frame that begins with the first rising edge after start: 25 characters without a pause, all edges within 1 % of a bit."""
+    wave = [(t / w.units(1), v) for t, v in w.wave[pin]]
+    first = next(t for t, v in wave if t > start and v)
+    edges = [t for t, _ in wave if first <= t < first + 3e-3 - 1e-6]
+    assert all(abs((t - first) / 1e-5 - round((t - first) / 1e-5)) < 0.01 for t in edges), "100,000 baud"
+    level = [[v for t, v in wave if t <= first + (i + 0.5) * 1e-5][-1] for i in range(300)]
+    data = []
+    for i in range(0, 300, 12):
+        bits = [1 - v for v in level[i:i + 12]]                                             # high is a 0
+        assert bits[0] == 0 and bits[10:] == [1, 1] and sum(bits[1:10]) % 2 == 0, "start bit, even parity and two stop bits"
+        data.append(word_of(bits[1:9]))
+    return first, bytes(data)
+
+
+def sbus_send(w, pin, data, t, bit=1e-5, wrong=None, tail=None):
+    """Draws the characters from t on. Number wrong ends with tail, or with the wrong parity bit."""
+    for n, byte in enumerate(data):
+        parity = bin(byte).count("1") & 1
+        for b in [0, *bits_of(byte, 8), *([parity, 1, 1] if n != wrong else tail or [1 - parity, 1, 1])]:
+            w.drive(pin, 1 - b, w.units(t))
+            t += bit
+    w.drive(pin, 0, w.units(t))
+    return t
+
+
+async def sbus(bench):
+    w = await bench.open(program("sbus", PERIOD=round(4e-3 * 60e6 * 256)), modes={2: "in"}, low=[2])     # 4 ms, to be done sooner
+    rng = random.Random(8)
+    assert sbus_frame(SBUS_CHANNELS, 0) == b"\x0f" + SBUS_BYTES + b"\0\0", "the judge itself"
+    second = [rng.randrange(2048) for _ in range(16)]
+    sticks = [rng.randrange(192, 1793) for _ in range(16)]
+    w.send(sbus_words(SBUS_CHANNELS, 0b1001) + sbus_words(second, 0b0110))
+    here = w.now / w.units(1)
+    sbus_send(w, 2, b"\x0f" + sbus_frame(sticks, 0b0101)[14:], here + 50e-6)                 # joined where a byte looks like a header
+    end = sbus_send(w, 2, sbus_frame(sticks, 0b0101), here + 2.2e-3, 1.015e-5)
+    sent = lambda: any(v and t > w.units(1e-6) and w.now > t + w.units(3e-3) for t, v in w.wave[0])
+    await w.play(5.6e-3 + 20 * w.latency, until=lambda: len(w.words[1]) == 9 and sent())
+    assert w.words[1] == sbus_words(sticks, 0b0101) and w.now / w.units(1) > end - 0.2e-3
+    first, data = sbus_read(w, 0, here)
+    assert data == b"\x0f" + SBUS_BYTES + b"\x09\0"
+    if w.grid:                                                                              # enough for the simulated chip
+        assert not await w.flags() and not await w.flags(1)
+        return w
+    await w.play(8e-3 + 20 * w.latency)
+    again, data = sbus_read(w, 0, first + 3.01e-3)
+    assert data == sbus_frame(second, 0b0110) and (abs(again - first - 4e-3) < 1e-6 or w.latency), "one frame every PERIOD"
+    good, bad = sbus_frame(second, 0b1000), sbus_frame(second, 0b0011)
+    for data, options in ((bad, {"wrong": 20}), (bad, {"wrong": 24, "tail": [0, 0, 0]}), (bad, {"wrong": 24, "tail": [0, 1, 0]}),
+                          (b"\x0e" + bad[1:], {}), (bad[:-1] + b"\x04", {}), (bad[:24], {}), (good, {"bit": 0.985e-5})):
+        end = sbus_send(w, 2, data, w.now / w.units(1) + 50e-6, **options)
+        await w.play(end - w.now / w.units(1) + 4e-3)
+    await w.play(10 * w.latency, until=lambda: len(w.words[1]) == 18)
+    assert w.words[1][9:] == sbus_words(second, 0b1000), "only whole and faultless frames"
+    assert not await w.flags() and not await w.flags(1)
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
-         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad}
+         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad, "sbus": sbus}
