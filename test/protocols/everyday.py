@@ -283,4 +283,79 @@ async def clocked_input(bench, rate=3e6, bits=32, seed=1):
     return w
 
 
-CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input}
+# -- Logic analyzer: pio/logic_analyser of the pico-examples, https://github.com/raspberrypi/pico-examples/tree/master/pio/logic_analyser.
+#    That one stores the levels at a fixed rate after a trigger. This one stores times, so the times are what is judged.
+
+class Wires:
+    """Moves pins at known times, in seconds from now, and remembers when."""
+
+    def __init__(self, w, levels):
+        self.w, self.level, self.edges = w, dict(levels), []
+        for pin, level in levels.items():
+            w.drive(pin, level)
+
+    def turn(self, pin, *times):
+        for t in times:
+            self.level[pin] ^= 1
+            self.w.drive(pin, self.level[pin], self.w.units(t))
+            self.edges.append((t, pin, self.level[pin]))
+
+    def since(self, trigger, pin):
+        """What the analyzer should have seen: the time after the trigger and the level of every edge from there on."""
+        return [(t - trigger, v) for t, p, v in sorted(self.edges) if p == pin and t >= trigger]
+
+
+async def logic_analyzer(bench):
+    w = await bench.open(program("logic_analyzer"), modes={p: "in" for p in range(8)})
+    pick, now = random.Random(3), lambda: w.now / w.units(1)
+
+    async def compare(trigger, most=64):
+        """Reads the answers of the four threads and holds them against the edges that were made."""
+        before = [len(x) for x in w.words]
+        want = [wires.since(trigger, pin)[:most] for pin in range(3)]
+        await w.play(max(e[0] for e in wires.edges) - now() + 0.15e-3 + (sum(map(len, want)) + 6) * (w.latency + 5e-6),
+                     until=lambda: all(len(w.words[k + 1]) == before[k + 1] + len(want[k]) + 1 for k in range(3)))
+        levels, = w.words[0][before[0]:]
+        for pin in range(3):
+            count, *times = w.words[pin + 1][before[pin + 1]:]
+            times = [((t + 2**31) % 2**32 - 2**31) / w.units(1) for t in times]
+            assert count == len(times) == len(want[pin]), f"p{pin}: {count} edges instead of {len(want[pin])}"
+            level = levels >> pin ^ sum(t < 1e-6 for t in times)    # the level before the first edge, from that after 1 us
+            for t, (true, after) in zip(times, want[pin]):
+                level ^= 1
+                assert abs(t - true) < 1e-9, f"p{pin}: an edge at {true * 1e9:.2f} ns was seen at {t * 1e9:.2f}"
+                assert level & 1 == after
+
+    wires = Wires(w, {0: 0, 1: 0, 2: 1, 3: 0})
+    await w.play(20e-6)
+    w.send([0x00909])                                               # p0 rises while p3 is high
+    await w.play(5e-6 + 3 * w.latency)
+    t = now() + 2e-6
+    wires.turn(0, t, t + 0.7e-6, t + 1.5e-6)                        # p3 is low
+    wires.turn(3, t + 2e-6)
+    wires.turn(1, *(t + k * 0.4e-6 for k in range(6)))
+    wires.turn(0, t + 2.9e-6)                                       # this one falls
+    trigger = t + 3.4567e-6
+    wires.turn(0, trigger, *(trigger + x for x in (140e-9, 197.7e-9, 1.2345e-6, 2.5e-6)))
+    wires.turn(1, *(trigger + x for x in (20.3e-9, 60e-9, 81e-9, 0.9e-6, 1.3e-6)))
+    wires.turn(2, trigger + 40.4e-6)
+    for pin in range(3):
+        x = 45e-6
+        for _ in range(12):
+            wires.turn(pin, trigger + x)
+            x += pick.uniform(0.3e-6, 9e-6)
+    await compare(trigger)
+    w.send([0x20004])                                               # p2 falls. Then one pin with more edges than fit, another with none
+    wires.level[2] or wires.turn(2, now() + 1e-6)
+    await w.play(5e-6 + 3 * w.latency)
+    trigger = now() + 1.23e-6
+    wires.turn(2, trigger)
+    wires.turn(1, *(trigger + 0.5e-6 + k * 0.2713e-6 for k in range(70)))
+    await compare(trigger)
+    flags = [await w.flags(k) for k in range(4)]
+    assert not any(flags), flags
+    return w
+
+
+CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
+         "logic_analyzer": logic_analyzer}
