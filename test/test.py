@@ -19,6 +19,7 @@ from chip import Chip  # noqa: E402
 from protocols import buses, decoded, drawn, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 from vernier.host import CAL, ENTRY, FLAGS, FIFO, IMEM, LATE, LOOP, MAIL, NOW, RUN  # noqa: E402
+from vernier.isa import CFG  # noqa: E402
 
 
 @cocotb.test()
@@ -398,6 +399,12 @@ async def every_register(dut):
     await check(x806=0xA, x805=0x3FFFFFF, **pins)
     await h.write(CAL, 0xFC000000)
     await check(x806=0xA, x805=0, **pins)
+    await h.write(CAL, 0xFFFFFFFF)
+    dut.rst_n.value = 0                                     # and a reset clears it all
+    await w._clocks(5)
+    dut.rst_n.value = 1
+    await w._clocks(10)
+    await check()
     await h.write(MAIL, 0x89ABCDEF)                         # a word waits for its thread, whatever else is written
     await h.write(LOOP, 0)
     await h.write(IMEM, *assemble(" pop r0\n push r0\n halt").words)
@@ -467,7 +474,19 @@ async def after_a_reset(dut):
         get  r2
         push r2
         halt""" for t in range(4)))
-    w = await Chip(dut).open(assemble(".thread 0\n halt"))
+    # the chip before the reset: ones in every register and setting, events set, an action waiting, and all threads running
+    before = "".join(f"""
+.thread {t}
+{"".join(f" li r{i}, -1{chr(10)}" for i in range(8))}
+{"".join(f" cfg {x}, r0{chr(10)}" for x in CFG)}
+        signal 15
+        sync 64clk
+        adv  100us
+        pin  1 << {t}, 0
+busy{t}:  beq  r0, r0, busy{t}""" for t in range(4))
+    w = await Chip(dut).open(assemble(before))
+    await w._clocks(400)
+    assert await w.host.read(RUN) == 15
     dut.rst_n.value = 0
     await w._clocks(5)
     dut.rst_n.value = 1

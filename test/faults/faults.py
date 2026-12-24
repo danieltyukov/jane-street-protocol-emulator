@@ -131,7 +131,7 @@ PROOFS = ("vn_placer", "vn_store")               # these need sby and z3
 
 # Short tests of the pins, the host port and what the random programs cannot judge, before the many minutes of all.
 QUICK = ("'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|status_word|memories|busy_memory|word_stays|answer|promise/case=[0-4]|"
-         "every_|one_thread_stopped|after_a_reset'")
+         "every_|one_thread_stopped|after_a_reset|words_not_counted'")
 
 
 def run(command, timeout, **where):
