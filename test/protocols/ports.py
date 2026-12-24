@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Debug ports and serial buses. Each judge follows the public description named above it and sees only the wire."""
+import struct
+
 from protocols.bench import program
+from protocols.devices import UsbHost, usb_crc
 from protocols.drawn import crc, little, pulses
 
 
@@ -1154,10 +1157,104 @@ async def rc_tx2(bench):
     return w
 
 
+# -- USB at full speed: Universal Serial Bus Specification 2.0, https://www.pjrc.com/tmp/usb20.pdf (a copy of the one at usb.org):
+#    7.1.7.5 reset, 7.1.9 bit stuffing, 7.1.11 data rate, 7.1.18.1 the pause between packets, chapters 8 and 9 packets and requests
+
+class FastUsbHost(UsbHost):
+    """The computer of the low-speed mouse at 12 Mbit/s. There D+ and D- change places, and a start of frame takes the place of
+    the keep-alive signal."""
+
+    def __init__(self, world, transfers, rate=12e6, gap=3):
+        super().__init__(world, [], rate, dp=2, dm=0, gap=gap)
+        self.theirs, self.frame = world.units(1 / 12e6), 0x7F5
+        self.more(*transfers)
+
+    def _next(self, t):
+        while self.todo and self.todo[0] == ("alive",):
+            self.todo.pop(0)
+            self.frame = self.frame + 1 & 0x7FF
+            t = self._packet(t + self.gap * self.bit, (0xA5, 8), (self.frame, 11), (usb_crc((self.frame, 11), 5, 5), 5))
+        super()._next(t)
+
+    async def silent(self, *packets):
+        """Sends packets that must stay without an answer, each a list of (value, bits), and listens for 30 bits after them."""
+        w = self.w
+        t = w.now + w.units(1e-6)
+        for parts in packets:
+            t = self._packet(int(t) + self.gap * self.bit, *parts)
+        await w.play((t - w.now) / w.units(1) + 30 / 12e6)
+        late = [x for pin in (0, 2) for x, _ in w.wave[pin] if x > t + self.bit / 2]
+        assert not late, "an answer that nobody asked for"
+
+
+def usb_token(name, address, endpoint=0, flip=0):
+    what = (address | endpoint << 7, 11)
+    return [(name, 8), what, (usb_crc(what, 5, 5) ^ flip, 5)]
+
+
+def usb_data(name, data, flip=0):
+    return [(name, 8), *((b, 8) for b in data), (usb_crc(data, 16, 0x8005) ^ flip, 16)]
+
+
+async def usb_fs(bench, rate=12e6, gap=3):
+    """A computer finds the mouse, gives it an address, reads what it is and asks for movements. In between it talks to other
+    devices and sends damaged packets."""
+    w = await bench.open(program("usb_fs"), modes={0: "tri", 2: "tri"}, low=[2])
+    SETUP, IN, OUT, DATA0, DATA1 = 0x2D, 0x69, 0xE1, 0xC3, 0x4B
+    ask = lambda number, length, kind=0x80: ("control", struct.pack("<BBHHH", kind, 6, number, 0x409 if number >> 8 == 3 else 0, length))
+    plain = lambda kind, code, value=0, length=0: ("control", struct.pack("<BBHHH", kind, code, value, 0, length))
+    host = FastUsbHost(w, [
+        ("reset",), ("alive",), ask(0x100, 64), ("reset",), plain(0, 5, 42), ("alive",), ask(0x100, 18), ask(0x200, 9),
+        ask(0x200, 255), ask(0x300, 255), ask(0x301, 255), plain(0, 9, 1), plain(0x21, 10), ask(0x2200, 50, 0x81), ask(0x600, 10),
+        plain(0x80, 0, 0, 2), ("alive",), ("interrupt", 1, None)], rate, gap)
+    await w.play(2e-3, until=lambda: host.done)
+    assert host.done, (host.stage, len(host.results))
+    answers = [r for r in host.results if r is not None]
+    first, address, device, short, config, languages, name, _, _, usage, unknown, status, idle = answers
+    assert first == device and len(device) == 18 and device[:2] == b"\x12\x01" and address == b""
+    assert len(config) == 34 == int.from_bytes(config[2:4], "little") and short == config[:9]
+    assert languages == b"\x04\x03\x09\x04" and name[2:].decode("utf-16le") == "Vernier" and name[0] == len(name)
+    assert usage[:2] == b"\x05\x01" and usage[-1] == 0xC0 and len(usage) == 50 == config[25]
+    assert (unknown, status, idle) == ("stall", b"\0\0", "nak")
+
+    request = ask(0x100, 18)[1]
+    await host.silent(usb_token(SETUP, 42), usb_data(DATA0, request, flip=0x100))          # a wrong checksum in the data
+    await host.silent(usb_token(SETUP, 42, flip=4), usb_data(DATA0, request))              # and in the token
+    await host.silent(usb_token(SETUP, 43), usb_data(DATA0, request))                      # another device, and another endpoint
+    await host.silent(usb_token(OUT, 42), usb_data(DATA1, b"", flip=1))
+    await host.silent(usb_token(IN, 0))
+    await host.silent(usb_token(IN, 42, 2))
+    await host.silent(usb_token(OUT, 7), usb_data(DATA0, bytes(40) + b"\xff" * 8 + bytes(range(16))))
+    seen = len(host.results)
+    host.more(ask(0x100, 18), ("alive",), ("interrupt", 1, None))                           # and it still works
+    await w.play(300e-6, until=lambda: host.done)
+    assert host.results[seen:] == [device, "nak"]
+
+    for buttons, x, y in ((1, 5, -3), (0, -120, 100), (7, -1, -1)):
+        report = bytes([buttons, x & 255, y & 255])
+        w.send([int.from_bytes(report, "little")], thread=2)
+        await w.play(10e-6 + 4 * w.latency)
+        if x == y:                                                                         # asked for twice without a good ACK
+            for answer in (0xD3, 8), None:
+                end = host._packet(int(w.now) + w.units(1e-6), *usb_token(IN, 42, 1))
+                if answer:                                                                 # the report takes 65 bits and 6 before it
+                    host._packet(end + 76 * host.bit, answer)
+                await w.play(14e-6)
+        host.more(("alive",), ("interrupt", 1, 8), ("interrupt", 1, None))
+        await w.play(200e-6, until=lambda: host.done)
+        assert host.results[-2:] == [report, "nak"]
+    host.more(("reset",), ask(0x100, 18))                                                  # back to address 0
+    await w.play(100e-6, until=lambda: host.done)
+    assert host.results[-1] == device
+    for thread in range(4):                                                                # the long packet for others floods thread 0
+        assert not await w.flags(thread) - ({"lost"} if thread == 0 else set())
+    return w
+
+
 CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12,
          "updi": updi, "ch32_swio": ch32_swio, "c2": c2, "pic_icsp": pic_icsp,
          "spy_bi_wire": spy_bi_wire, "swi_atmel": swi_atmel, "swi_atmel_read": swi_atmel_read,
-         "sht1x": sht1x, "sht1x_stuck": sht1x_stuck, "rc_tx2": rc_tx2,
+         "sht1x": sht1x, "sht1x_stuck": sht1x_stuck, "rc_tx2": rc_tx2, "usb_fs": usb_fs,
          "updi_nobody": updi_nobody,
          "dshot": lambda bench: dshot(bench, 600000), "dshot_bidirectional": lambda bench: dshot(bench, 600000, True),
          "dshot300_bidirectional": lambda bench: dshot(bench, 300000, True)}
