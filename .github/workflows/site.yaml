@@ -16,7 +16,11 @@ concurrency:
 
 jobs:
   site:
-    if: ${{ !github.event.repository.private }}
+    # a pull request can bring its own version of the gds workflow, so its runs must neither start this one nor supply the layout
+    if: >-
+      !github.event.repository.private && (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-26.04
     permissions:
       actions: read # for the layout, an artifact of the gds workflow
@@ -33,7 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --workflow gds --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          run=$(gh run list --workflow gds --event workflow_dispatch --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [ -n "$run" ] && gh run download "$run" --name tt_submission --dir layout; then
             find layout -name "*.oas" -exec cp {} site/layout.oas \;
           else
