@@ -880,4 +880,115 @@ async def i3c(bench):
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe, "i3c": i3c}
+# -- DisplayPort AUX: VESA's standard is for members only. Frame and limits of the timing: TI's SDAA295, table 3-1 and chapter 4,
+#    https://www.ti.com/lit/pdf/SDAA295 . Bytes of request and reply, 300 us and 400 us: chapter 8.4.5.2.1 of TI's SN65DSI86 data sheet,
+#    https://www.ti.com/lit/ds/symlink/sn65dsi86.pdf . Which level comes first in a bit: figures 1-2 and 5-3 of TI's SLLA680,
+#    https://www.ti.com/lit/pdf/SLLA680
+
+class AuxSink:
+    """A sink with its registers (DPCD). It also is the comparator on the pair, which drives p4."""
+    PLUS, MINUS, LINE = 0, 2, 4
+    MARK = [1, 1, 1, 1, 0, 0, 0, 0]                                            # in half bits: end of sync, and stop
+
+    def __init__(self, w, registers):
+        self.w, self.registers, self.edges, self.requests = w, registers, [], []
+        self.unit, self.wobble, self.drift, self.mood, self.busy, self.asked = 0.5e-6, 0, 0, "", False, False
+        w.drive(self.LINE, 0)
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin in (self.PLUS, self.MINUS) and w.level(self.PLUS) != w.level(self.MINUS):
+            w.drive(self.LINE, w.level(self.PLUS), t + w.units(8e-9))
+        if self.busy:
+            assert not (w.level(1) or w.level(3)), "one side at a time"
+        elif pin in (1, 3) and w.level(1) == w.level(3):
+            if not level and self.asked:                                       # the pair is driven after the reset too: no request
+                self._request(t)
+            self.edges, self.asked = [], bool(level)
+        elif pin == self.PLUS and self.asked:
+            self.edges.append((t, level))
+
+    def _request(self, end):
+        w, edges = self.w, self.edges
+        self.busy = True
+        for (t, level), (u, _) in zip(w.wave[self.PLUS][-len(edges):], w.wave[self.MINUS][-len(edges):]):
+            assert abs(t - u) <= w.units(w.grid) + 2, "the two wires change together"
+        times, half, slack = [t for t, _ in edges] + [end], w.units(0.5e-6), w.units(w.grid) + 2
+        lengths = [b - a for a, b in zip(times, times[1:])]
+        counts = [round(x / half) for x in lengths]
+        assert all(abs(x - n * half) <= 0.04 * half + slack for x, n in zip(lengths, counts)), "jitter of a sender"
+        halves = [0] + [level for (_, level), n in zip(edges, counts) for _ in range(n)]              # the first one is low, like the pause
+        start = "".join(map(str, halves)).index("011111") + 2
+        assert start % 2 == 0 and halves[:start] == [0, 1] * (start // 2) and 26 <= start // 2 <= 32, "10 to 16 zeros, and 16 more"
+        assert halves[start:start + 8] == self.MARK == halves[-8:]
+        data = halves[start + 8:-8]
+        assert len(data) % 16 == 0 and all(a != b for a, b in zip(data[::2], data[1::2])), "whole bytes in Manchester code"
+        data = int("".join(map(str, data[::2])), 2).to_bytes(len(data) // 16, "big")
+        self.requests.append(data.hex())
+        address, count = int.from_bytes(data[:3], "big") & 0xFFFFF, data[3] + 1
+        assert data[0] >> 4 in (8, 9) and count <= 16
+        reply = bytes([0])
+        if self.mood == "defer":
+            reply = bytes([0x20])
+        elif data[0] >> 4 == 9:
+            assert len(data) == 4
+            reply += bytes(self.registers.get(address + i, 0) for i in range(count))
+        else:
+            assert len(data) == 4 + count
+            self.registers.update({address + i: b for i, b in enumerate(data[4:])})
+        if self.mood != "silent":
+            self._reply(reply, end + w.units(20e-6))
+        else:
+            self.busy = False
+
+    def _reply(self, data, t):
+        """At the sink's own rate. The wobble moves every second edge, the drift changes the rate after the preamble."""
+        w, bits = self.w, [0] * 26 + ["mark"] + SdioCard._bits(data) + ["mark"]
+        halves = [x for b in bits for x in (self.MARK if b == "mark" else [b, 1 - b])]
+        if self.mood == "torn":
+            halves[-14:-12] = [1, 1]                                           # a bit without its edge
+        for i, level in enumerate(halves):
+            at = round(t + w.units((i + self.wobble * (i % 2) + self.drift * max(0, i - 60)) * self.unit))
+            w.drive(self.PLUS, level, at)
+            w.drive(self.MINUS, 1 - level, at)
+        t = round(at + w.units(self.unit))
+        w.drive(self.PLUS, None, t)
+        w.drive(self.MINUS, None, t)
+        w.later(t, lambda *_: setattr(self, "busy", False))
+
+
+async def dp_aux(bench):
+    w = await bench.open(program("dp_aux"), modes={0: "tri", 2: "tri", 4: "in"}, low=[0])
+    receiver = bytes.fromhex("120a840100010001")
+    sink = AuxSink(w, {**dict(enumerate(receiver)), **{0x202 + i: b for i, b in enumerate(bytes.fromhex("777781000000"))}})
+    expect, asked = [], []
+
+    async def ask(words, answer, seen):
+        w.send(words)
+        expect.extend(answer)
+        asked.append(seen)
+        await w.play(0.5e-3 + (len(words) + len(answer)) * w.latency, until=lambda: len(w.words[0]) == len(expect))
+        assert w.words[0] == expect and sink.requests == asked, (w.words, sink.requests)
+
+    await ask([0x90000000], [2, 0x0012], "90000000")                           # the request that SLLA680 shows in figure 5-4
+    sink.unit, sink.wobble, sink.drift = 0.57e-6, 0.05, 0.05                   # nearly as slow, and as unsteady, as it may be
+    await ask([0x90000007], [9, 0x00120A84, 0x01000100, 0x01], "90000007")     # the example of the SN65DSI86
+    sink.unit, sink.wobble, sink.drift = 0.43e-6, -0.05, -0.05                 # and as fast
+    await ask([0x90020205], [7, 0x00777781, 0], "90020205")                    # SDAA295, figure 4-8
+    sink.unit, sink.wobble, sink.drift = 0.5e-6, 0, 0
+    await ask([0x80010100, 0x84000000], [1, 0], "8001010084")                 # figure 4-9: four lanes
+    assert sink.registers[0x101] == 0x84
+    sink.mood = "defer"
+    await ask([0x90000000], [1, 0x20], "90000000")
+    sink.mood = "torn"
+    await ask([0x90000000], [0xFFFFFFFE], "90000000")
+    sink.mood = "silent"
+    t = w.now
+    await ask([0x90000000], [0xFFFFFFFF], "90000000")
+    assert w.now - t >= w.units(400e-6) and not w.level(1) and not w.level(3)
+    assert not await w.flags()
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe, "i3c": i3c,
+         "dp_aux": dp_aux}
