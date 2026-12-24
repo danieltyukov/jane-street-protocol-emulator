@@ -118,6 +118,12 @@ def word_of(bits):
     return sum(b << i for i, b in enumerate(bits))
 
 
+def shortest_pause(w, pin, bit):
+    """No code of this kind goes without a change for longer than a bit. What is longer is a pause between two words."""
+    times = [t / w.units(1) for t, _ in w.wave[pin][1:]]
+    return min(b - a for a, b in zip(times, times[1:]) if b - a > 1.1 * bit)
+
+
 def manchester_read(w, pin, bit, start=0.0):
     """Reads frames of any length from a line that rests low. Every edge has to be in the middle or at the end of a bit, and every
     bit needs the one in its middle."""
@@ -153,7 +159,7 @@ def manchester_send(w, pin, bits, t, bit, idle=0):
 
 
 async def manchester(bench):
-    w = await bench.open(program("manchester"), low=[2])
+    w = await bench.open(program("manchester"), modes={2: "in"}, low=[2])
     words, start, bit = [0, 0x0FF0A55A, 0x12345678, 0xFFFFFFFF, 0x55555555], [0] * 4, 100e-9
     w.send(words)
     t, heard = w.now / w.units(1) + 3e-6, []
@@ -163,6 +169,7 @@ async def manchester(bench):
             heard.append(word)
     await w.play(t - w.now / w.units(1) + 20e-6 + 6 * w.latency, until=lambda: len(w.words[1]) == len(heard) and w.now / w.units(1) > t)
     assert w.words[1] == heard, [hex(x) for x in w.words[1]]
+    assert shortest_pause(w, 0, bit) >= 1e-6 - w.grid - 1e-10
     assert manchester_read(w, 0, bit) == [start + bits_of(word) for word in words] and not await w.flags(0) and not await w.flags(1)
     t = manchester_send(w, 2, start + bits_of(0x600DF00D) + start + bits_of(0xBAD0BAD0), w.now / w.units(1) + 2e-6, bit)
     t = manchester_send(w, 2, start + bits_of(0x0000BEEF), t + 1e-6, bit)
@@ -171,4 +178,59 @@ async def manchester(bench):
     return w
 
 
-CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester}
+# -- Differential Manchester code: section 3.6.6 of the RP2040 data sheet (a change at the start of every bit, one in the middle of
+#    a 1), and https://en.wikipedia.org/wiki/Differential_Manchester_encoding. The first words are those of the data sheet's example.
+
+def biphase_read(w, pin, bit, start=0.0, slack=None):
+    """Reads frames of any length. Only the times of the changes count, not the levels. A lone change is a line that comes to rest."""
+    edges, slack, frames = [t / w.units(1) for t, _ in w.wave[pin][1:]], slack or 2 * w.grid + 0.1e-9, []
+    edges = [t for t in edges if t > start]
+    while edges:
+        begin, bits, i = edges[0], [], 1
+        while i < len(edges) and edges[i] - edges[i - 1] < 1.25 * bit:
+            here = begin + len(bits) * bit
+            one = edges[i] - here < 0.75 * bit
+            if one:
+                assert abs(edges[i] - here - bit / 2) < slack, "a change that is not in the middle of a bit"
+                i += 1
+                assert i < len(edges), "no change after the last bit"
+            assert abs(edges[i] - here - bit) < slack, "a bit that does not begin with a change"
+            bits.append(int(one))
+            i += 1
+        edges = edges[i:]
+        frames += [bits] if bits else []
+    return frames
+
+
+def biphase_send(w, pin, bits, t, bit, level):
+    """Drives the line from time t on, in seconds. Returns the time of the last change and the level after it."""
+    for b in bits:
+        w.drive(pin, level := 1 - level, w.units(t))
+        if b:
+            w.drive(pin, level := 1 - level, w.units(t + bit / 2))
+        t += bit
+    w.drive(pin, level := 1 - level, w.units(t))
+    return t, level
+
+
+async def diff_manchester(bench):
+    w = await bench.open(program("diff_manchester"), modes={2: "in"}, low=[2])
+    words, start, bit = [0, 0x0FF0A55A, 0x12345678, 0xFFFFFFFF, 0x55555555, 0x80000000], [0] * 4, 100e-9
+    w.send(words)
+    t, heard, level = w.now / w.units(1) + 3e-6, [], 0
+    for rate in (1.0, 1.02, 0.98):                                  # the senders at the other end, while this one sends
+        for word in words + [0x7FFFFFFF]:                           # these leave the line high as often as low
+            t, level = biphase_send(w, 2, start + bits_of(word), t, bit / rate, level)
+            t, heard = t + 2e-6 + w.latency, heard + [word]
+    await w.play(t - w.now / w.units(1) + 20e-6 + 6 * w.latency, until=lambda: len(w.words[1]) == len(heard) and w.now / w.units(1) > t)
+    assert w.words[1] == heard, [hex(x) for x in w.words[1]]
+    assert shortest_pause(w, 0, bit) >= 2e-6 - w.grid - 1e-10
+    assert biphase_read(w, 0, bit) == [start + bits_of(word) for word in words] and not await w.flags(0) and not await w.flags(1)
+    t, level = biphase_send(w, 2, (start + bits_of(0x600DF00D)) * 2, w.now / w.units(1) + 2e-6, bit, level)
+    t, level = biphase_send(w, 2, start + bits_of(0x0000BEEF), t + 2e-6, bit, level)
+    await w.play(t - w.now / w.units(1) + 5e-6 + 3 * w.latency)
+    assert w.words[1][len(heard):] == [0x600DF00D, 0xBEEF], "a word without a pause before it is passed over, the next one is read"
+    return w
+
+
+CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester}
