@@ -111,7 +111,7 @@ class Host:
         A thread places 128 edges over one clock on one pin and times each with an input line that is set to report
         raw steps. While the pins are still inputs, as after reset, none of this can be seen outside."""
         await self.load(assemble(SWEEP.replace("PIN", str(pin))))
-        await self.write(CAL, 256 << 8 | 252)            # 4 units per input step; tap = fraction * 252 / 512
+        await self.write(CAL, 128 << 18 | 256 << 8 | 252)   # 4 units per input step; tap = fraction * 252 / 512
         await self.write(LOOP, 8 | pin)
         self.received[0].clear()
         await self.start(0)
@@ -124,7 +124,7 @@ class Host:
         if len(sweep) != 128:
             raise RuntimeError(f"calibration saw {len(sweep)} of 128 edges")
         result = fit(sweep)
-        await self.write(CAL, result["step_len"] << 8 | result["half_steps"])
+        await self.write(CAL, result["high"] << 18 | result["step_len"] << 8 | result["half_steps"])
         await self.clear()
         return result
 
@@ -157,7 +157,7 @@ lost:   halt
 
 
 def fit(sweep):
-    """From the words of SWEEP to the two calibration settings.
+    """From the words of SWEEP to the calibration settings.
 
     An edge leaves `half` half-clocks and `tap` output steps after a clock edge and is caught `clocks` clocks later,
     when it has gone `steps` input steps down the line. The time in between is the same for every edge, so
@@ -179,5 +179,6 @@ def fit(sweep):
                 m[k] = [p - f * q for p, q in zip(m[k], m[i])]
     a, b, c, d = (m[i][4] / m[i][i] for i in n)
     worst = max(abs(y - sum(p * q for p, q in zip(x, (a, b, c, d)))) for x, y in rows)
-    return dict(step_len=round(64 * 256 / a), half_steps=min(255, round(2 * a / c)), steps_per_clock=a,
+    return dict(step_len=round(64 * 256 / a), half_steps=min(255, round(2 * a / c)),
+                high=max(1, min(255, round(256 * b / a))), steps_per_clock=a,
                 out_steps_per_clock=a / c, duty=b / a, worst=worst)

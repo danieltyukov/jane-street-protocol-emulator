@@ -11,6 +11,7 @@ one() { iverilog -g2012 -P "tb_$2.PS=$3" -P "tb_$2.$4" -o "$O/$1" src/vn_line.v 
         timeout 60 vvp -n "$O/$1" | grep -v finish > "$O/$1.txt"; }
 want=0
 for ps in 135 150 220 350; do for m in 1 2; do slot; want=$((want+1)); one "good.p$ps.$m" placer $ps MIN=$m src/vn_placer.v & done; done
+for ps in 220 350; do for d in 33 42 67; do slot; want=$((want+1)); one "good.d$ps.$d" placer $ps DUTY=$d src/vn_placer.v & done; done
 for ps in 300 436 671; do for m in 0 1; do slot; want=$((want+1)); one "good.t$ps.$m" timer $ps PULSE=$m src/vn_timer.v & done; done
 # what is broken | block | the case that has to expose it | edit
 i=0; rc=0
@@ -20,8 +21,10 @@ while IFS='|' read -r name block param edit; do
   ps=220; [ "$block" = timer ] && ps=436
   slot; one "bad$i.run" "$block" $ps "$param" "$O/bad$i.v" &
 done <<'LIST'
+falling edge taken to be in the middle|placer|DUTY=67|s/frac >= high/frac >= 8'd128/
+distance from the falling edge not used|placer|DUTY=42|s/frac - high/frac - 8'd128/
 half-clock start ignored|placer|MIN=2|s/half  <= h1;/half  <= 1'b0;/
-fraction scaled by two|placer|MIN=2|s/prod\[14:9\]/prod[13:8]/
+fraction scaled by two|placer|MIN=2|s/prod\[15:9\]/prod[14:8]/
 first line never set|placer|MIN=2|s/if (!taken) sel0 <= tap1;/sel0 <= sel0;/
 only one line used|placer|MIN=2|s/line  <= turn;/line  <= 1'b0;/
 too-close edges not reported|placer|MIN=1|s/close <= change \&\& taken;/close <= 1'b0;/

@@ -27,6 +27,7 @@ module vn_pins #(parameter integer PS = 220) (
     input  wire [79:0]  s_high1,
     input  wire [87:0]  skew,           // signed, 1/256 clock, 11 bits per pin
     input  wire [7:0]   half_steps,
+    input  wire [7:0]   high,
     output wire [7:0]   y,
     output wire [7:0]   slip,           // an edge leaves later than it was asked to
     output wire [7:0]   close           // an edge follows too soon for its delay line to be set
@@ -132,7 +133,7 @@ module vn_pins #(parameter integer PS = 220) (
         if (in_v && rest == j[2:0]) f[j] <= {shifted, in_val};
         else if (fire && j < 3)     f[j] <= f[j < 3 ? j + 1 : 3];
     vn_placer #(.PS(PS)) u_pl (.clk(clk), .rst_n(rst_n), .ev(fire), .val(f[0][0]), .frac(f[0][8:1]),
-                               .half_steps(half_steps), .y(y[p]), .close(close[p]));
+                               .half_steps(half_steps), .high(high), .y(y[p]), .close(close[p]));
   end endgenerate
 endmodule
 `default_nettype wire

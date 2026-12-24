@@ -8,16 +8,18 @@ module tb_placer;
   parameter integer PS = 220;
   parameter integer SEED = 1;
   parameter integer MIN = 2;
+  parameter integer DUTY = 50;         // percent of the clock that it is high
   localparam real TCK = 16.667;
   reg clk = 0, rst_n = 0, ev = 0, val = 1;
   reg [7:0] frac = 0;
   wire y, close;
-  // steps in half a clock, times 4, rounded: what calibration will deliver
+  // steps in half a clock, times 4, and the falling edge's place, rounded: what calibration will deliver
   localparam integer HS = (8333 * 4 + PS / 2) / PS;
+  localparam integer HI = (256 * DUTY + 50) / 100;
   wire [7:0] hs = HS > 255 ? 8'd255 : HS[7:0];
   vn_placer #(.PS(PS)) dut (.clk(clk), .rst_n(rst_n), .ev(ev), .val(val), .frac(frac),
-                            .half_steps(hs), .y(y), .close(close));
-  always #(TCK / 2.0) clk = ~clk;
+                            .half_steps(hs), .high(HI[7:0]), .y(y), .close(close));
+  always begin #(TCK * (100 - DUTY) / 100.0) clk = 1; #(TCK * DUTY / 100.0) clk = 0; end
   real tclk = 0;                       // the clock edge an event is counted from
   always @(posedge clk) tclk = $realtime;
 
@@ -60,9 +62,10 @@ module tb_placer;
     if (nr != nw) begin bad = bad + 1; $display("edges: asked %0d, seen %0d", nw, nr); end
     if (k != nw) begin bad = bad + 1; $display("reports out of step"); end
     if ((closes != 0) != (MIN < 2)) begin bad = bad + 1; $display("close reported %0d times", closes); end
-    if (hi - lo > 1.25 * PS / 1000.0) begin bad = bad + 1; $display("spread too large"); end
-    $display("%s step %0d ps, spacing from %0d: %0d edges, latency %0.2f ns, spread %0.0f ps, close %0d",
-             bad ? "FAIL" : "PASS", PS, MIN, nr, lo, (hi - lo) * 1000.0, closes);
+    // one step, a quarter for the rounded step count, and half of 1/256 clock for the rounded place of the falling edge
+    if (hi - lo > 1.25 * PS / 1000.0 + TCK / 512.0) begin bad = bad + 1; $display("spread too large"); end
+    $display("%s step %0d ps, clock high %0d %%, spacing from %0d: %0d edges, latency %0.2f ns, spread %0.0f ps, close %0d",
+             bad ? "FAIL" : "PASS", PS, DUTY, MIN, nr, lo, (hi - lo) * 1000.0, closes);
     $finish;
   end
 endmodule

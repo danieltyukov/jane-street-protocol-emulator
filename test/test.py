@@ -18,16 +18,47 @@ from protocols.bench import assemble  # noqa: E402
 
 
 @cocotb.test()
-async def calibration(dut):
-    w = await Chip(dut).open(assemble("halt"), calibrate=True)
+@cocotb.parametrize(duty=[0.5, 0.37, 0.62])
+async def calibration(dut, duty):
+    w = await Chip(dut, duty).open(assemble("halt"), calibrate=True)
     c = w.calibration
     dut._log.info("calibration %s", c)
     assert c["worst"] < 1.5, "an edge was seen more than a step and a half from where it should be"
-    assert 0.48 < c["duty"] < 0.52
+    assert abs(c["duty"] - duty) < 0.02
     await w.host.load(assemble("pin 1, 0\nwait 32clk\nhalt"))        # and again with the pin left low
     await w.host.start(0)
     again = await w.host.calibrate()
     assert abs(again["steps_per_clock"] - c["steps_per_clock"]) < 0.5 and again["worst"] < 1.5
+
+
+@cocotb.test()
+@cocotb.parametrize(duty=[0.5, 0.37, 0.62])
+async def placement(dut, duty):
+    """Two pins change at the same 100 moments, spread over the clock. Pin 0 has to be on time, and pin 1 has to be off by
+    the skew it was given, both to one step of the delay line and the rounding of the calibration."""
+    w = await Chip(dut, duty).open(assemble("""
+again:  pop  r0
+        li   r1, 100
+        li   r2, 0
+        sync 64clk
+next:   pin  3, r2
+        adv  40clk + 7
+        xor  r2, r2, 3
+        sub  r1, r1, 1
+        bne  r1, 0, next
+        beq  r0, r0, again"""), calibrate=True)
+    for skew in (0, 37, 400, -300):
+        await w.host.pin(1, "pp", skew)
+        w.wave = [[(w.now, 1)] for _ in range(8)]
+        w.send([0])
+        await w.play(100e-6, until=lambda: min(len(w.wave[p]) for p in (0, 1)) == 101)
+        off = [[t - i * (40 * 256 + 7) for i, (t, _) in enumerate(w.wave[p][1:])] for p in (0, 1)]
+        spread = [max(o) - min(o) for o in off]
+        apart = sum(off[1]) / 100 - sum(off[0]) / 100
+        dut._log.info("high %.2f, skew %d: spread %.2f and %.2f, apart %.2f (1/256 clock)", duty, skew, *spread, apart)
+        assert max(spread) < 1.25 * 256 / w.calibration["out_steps_per_clock"] + 1
+        assert abs(apart - skew) < 1
+        assert not await w.flags()
 
 
 @cocotb.test()

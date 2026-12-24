@@ -60,6 +60,7 @@ module tt_um_danieltyukov_protocol_emulator (
   reg  [15:0] mode;
   reg  [87:0] skew;
   reg  [7:0]  half_steps;
+  reg  [7:0]  high;
   reg  [9:0]  step_len;
   reg  [3:0]  loop;                    // bit 3: the edge timers listen to the placer of pin 2:0 instead of the pads
   reg  [33:0] out_q [0:3];             // words for the host, with the thread they come from
@@ -107,7 +108,7 @@ module tt_um_danieltyukov_protocol_emulator (
   vn_pins #(.PS(STEP_OUT)) u_pins (.clk(clk), .rst_n(rst), .now(now), .clear(start), .thread(x_t), .act_v(act_v),
       .act_time(act_time), .act_mask(act_mask), .act_value(act_value), .act_two(act_two), .act_bit(act_bit),
       .full(act_full), .empty(act_empty), .s_period(s_period), .s_data(s_data), .s_clock(s_clock), .s_code(s_code),
-      .s_high0(s_high0), .s_high1(s_high1), .skew(skew), .half_steps(half_steps), .y(y), .slip(slip_now), .close(close_now));
+      .s_high0(s_high0), .s_high1(s_high1), .skew(skew), .half_steps(half_steps), .high(high), .y(y), .slip(slip_now), .close(close_now));
 
   generate for (g = 0; g < 4; g = g + 1) begin : g_rx
     wire d = loop[3] ? y[loop[2:0]] : uio_in[s_timed[7*g+:3]];
@@ -137,7 +138,7 @@ module tt_um_danieltyukov_protocol_emulator (
     if (!rst) begin
       entry <= 36'd0; start <= 4'd0; stop <= 4'd0; late <= 4'd0; blur <= 4'd0; lost <= 4'd0; close <= 8'd0; mail_v <= 4'd0;
       mail <= 32'd0; late_time <= 32'd0; late_who <= 2'd0; mode <= 16'd0; skew <= 88'd0; out_n <= 3'd0;
-      half_steps <= 8'd152; step_len <= 10'd429;        // the typical corner at 60 MHz, until calibrated
+      half_steps <= 8'd152; step_len <= 10'd429; high <= 8'd128;        // the typical corner at 60 MHz, until calibrated
       loop <= 4'd0;
     end else begin
       start <= 4'd0;
@@ -147,7 +148,7 @@ module tt_um_danieltyukov_protocol_emulator (
       if (act_late && late == 4'd0) begin late_time <= cursor; late_who <= x_t; end
       if (reg_we) casez (reg_addr)
         5'h01: begin start <= reg_wdata[3:0]; stop <= reg_wdata[7:4]; end
-        5'h05: begin half_steps <= reg_wdata[7:0]; step_len <= reg_wdata[17:8]; end
+        5'h05: begin half_steps <= reg_wdata[7:0]; step_len <= reg_wdata[17:8]; high <= reg_wdata[25:18]; end
         5'h06: loop <= reg_wdata[3:0];
         5'b010??: entry[9*reg_addr[1:0]+:9] <= reg_wdata[8:0];
         5'b011??: begin mail <= reg_wdata; mail_v <= 4'd1 << reg_addr[1:0]; end
@@ -165,7 +166,7 @@ module tt_um_danieltyukov_protocol_emulator (
     5'h01:    reg_rdata = {24'd0, fault, running};
     5'h02:    reg_rdata = {10'd0, late_who, close, lost, blur, late};
     5'h04:    reg_rdata = out_q[0][31:0];
-    5'h05:    reg_rdata = {14'd0, step_len, half_steps};
+    5'h05:    reg_rdata = {6'd0, high, step_len, half_steps};
     5'h06:    reg_rdata = {28'd0, loop};
     5'b10???: reg_rdata = {13'd0, skew[11*reg_addr[2:0]+:11], 6'd0, mode[2*reg_addr[2:0]+:2]};
     5'h18:    reg_rdata = late_time;

@@ -18,15 +18,15 @@ class Chip:
     grid = 0.25e-9 + 2e-12           # one step of the output delay line, and the simulator's resolution
     latency = 12e-6                  # what a word costs the host
 
-    def __init__(self, dut):
-        self.dut, self.clock, self.tasks = dut, 60e6, []
+    def __init__(self, dut, duty=0.5):
+        self.dut, self.clock, self.tasks, self.high = dut, 60e6, [], round(duty * PERIOD)
 
     async def open(self, prog, modes=None, skew=None, calibrate=False):
         dut = self.dut
         for t in self.tasks:
             t.cancel()
         dut.ena.value, dut.ui_in.value, dut.uio_in.value, dut.rst_n.value = 1, 4, 0xFF, 0
-        self.tasks = [cocotb.start_soon(Clock(dut.clk, PERIOD, unit="ps").start())]
+        self.tasks = [cocotb.start_soon(Clock(dut.clk, PERIOD, unit="ps", period_high=self.high).start())]
         await self._clocks(10.3)
         dut.rst_n.value = 1
         await self._clocks(10)

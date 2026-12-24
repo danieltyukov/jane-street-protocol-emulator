@@ -2,10 +2,12 @@
 // Edge placer: drives one pin so that a level change happens a fraction of a clock after a clock edge.
 //
 // Two delay lines take turns and are combined with XOR, because a line may only be retuned when no edge is
-// inside it. An edge starts on the rising or the falling clock edge, so a line covers half a clock.
+// inside it. An edge starts on the rising or the falling clock edge, so a line covers the longer half of a clock.
 //
 // ev/val/frac: at this clock, change the pin to `val` at `frac`/256 of a clock later, plus a fixed latency.
 // half_steps:  delay steps in half a clock, times 4 (calibration).
+// high:        where in the clock the falling edge is, in 1/256 clock (calibration). A clock that was divided by three,
+//              or that crossed a few unequal buffers, is not high for half of the time.
 // close:       this edge follows too soon after the one before last. It is made, but its position is not
 //              guaranteed: the line keeps its old setting instead of being changed under a moving edge.
 `default_nettype none
@@ -20,14 +22,17 @@ module vn_placer #(
     input  wire       val,
     input  wire [7:0] frac,
     input  wire [7:0] half_steps,
+    input  wire [7:0] high,
     output wire       y,
     output reg        close
 );
-  // clock 1: fraction to tap, rounded to the nearest step
+  // clock 1: fraction to clock edge and tap, rounded to the nearest step
+  wire        fall = frac >= high;
+  wire [7:0]  rest = fall ? frac - high : frac;
   /* verilator lint_off UNUSEDSIGNAL */  // the bits below half a step only matter for rounding
-  wire [14:0] prod = frac[6:0] * half_steps;
+  wire [15:0] prod = rest * half_steps;
   /* verilator lint_on UNUSEDSIGNAL */
-  wire [6:0]  near = {1'b0, prod[14:9]} + {6'd0, prod[8]};
+  wire [7:0]  near = {1'b0, prod[15:9]} + {7'd0, prod[8]};
   reg         e1, v1, h1;
   reg  [5:0]  tap1;
 
@@ -49,8 +54,8 @@ module vn_placer #(
     end else begin
       e1   <= ev;
       v1   <= val;
-      h1   <= frac[7];
-      tap1 <= near[6] ? 6'd63 : near[5:0];
+      h1   <= fall;
+      tap1 <= near[7:6] != 2'd0 ? 6'd63 : near[5:0];
 
       go    <= change;
       close <= change && taken;
@@ -87,7 +92,8 @@ module vn_placer #(
   // Proved for any sequence of requests (test/formal).
   //
   // still:  a line is set again only when no edge has entered it for three clocks. An edge on the falling clock edge
-  //         enters half a clock later, which leaves 2.5 clocks, 41 ns at 60 MHz. The whole line spans 23 ns at most.
+  //         enters later, which leaves 2.5 clocks, 41 ns at 60 MHz, or 2.3 clocks, 38 ns, if the clock is high for two
+  //         thirds of the time. The whole line spans 23 ns at most.
   // level:  the two lines together always say the level last asked for, and only one of them moves in a clock.
   // exact:  an edge that is not flagged `close` leaves with the delay and on the clock edge that were asked for.
   // close:  the flag is raised exactly when the change before last was less than GAP clocks ago.
