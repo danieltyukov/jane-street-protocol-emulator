@@ -990,5 +990,98 @@ async def dp_aux(bench):
     return w
 
 
+# -- MIPI DSI in low-power mode: MIPI's standards are for members only. Escape mode, spaced one-hot code, packets and data types:
+#    chapters 3.2 and 3.3 of ST's AN4860,
+#    https://www.st.com/resource/en/application_note/an4860-introduction-to-dsi-host-on-stm32-mcus-and-mpus-stmicroelectronics.pdf
+#    50 ns for a line state: table 46 of https://www.st.com/resource/en/datasheet/stm32f469ni.pdf
+#    Parity equations of the ECC: https://www.eevblog.com/forum/microcontrollers/calculate-ecc-byte-for-mipi-dsi-header/
+
+class LowPowerLane:
+    """The display's side of data lane 0. Follows the line states and keeps the bytes of every transmission."""
+    # Each bit of the header flips three or five bits of the ECC: the numbers with three ones in rising order, then those with five.
+    ECC = [n for ones in (3, 5) for n in range(64) if n.bit_count() == ones][:24]
+
+    def __init__(self, w):
+        self.w, self.state, self.since = w, (1, 1), None
+        self.entry, self.bits, self.packets, self.marks = [(1, 1)], None, [], []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, _):
+        if pin > 1:
+            return
+        old, new = self.state, (w.level(0), w.level(1))
+        assert sum(a != b for a, b in zip(old, new)) == 1, "one wire at a time"
+        assert self.since is None or t - self.since >= w.units(50e-9 - w.grid) - 2, "a line state lasts 50 ns or more"
+        self.state, self.since = new, t
+        if self.bits is None:
+            self.entry.append(new)
+            if len(self.entry) == 5:
+                assert self.entry == [(1, 1), (1, 0), (0, 0), (0, 1), (0, 0)], "escape mode entry"
+                self.bits = []
+        elif new == (1, 1):
+            assert old == (1, 0) and self.bits.pop() == 1, "leaves with a mark 1"
+            self._transmission("".join(map(str, self.bits)))
+            self.entry, self.bits = [(1, 1)], None
+        elif new != (0, 0):
+            self.bits.append(new[0])
+            self.marks.append(t)
+
+    def _transmission(self, bits):
+        assert bits[:8] == "11100001", "low-power data transmission"
+        bits = bits[8:]
+        assert bits and len(bits) % 8 == 0, "whole bytes"
+        data = bytes(int(bits[i:i + 8][::-1], 2) for i in range(0, len(bits), 8))
+        while data:                                                            # there may be several packets in one transmission
+            flips = 0
+            for i in range(24):
+                flips ^= self.ECC[i] if data[i // 8] >> i % 8 & 1 else 0
+            assert data[3] == flips, "ECC"
+            size = 4
+            if data[0] & 15 > 8:                                               # table 7: 09 to 39 and 0c to 3e are long, 08 is not
+                size = 6 + data[1] + 256 * data[2]
+                assert int.from_bytes(data[size - 2:size], "little") == self.checksum(data[4:size - 2]), "checksum"
+            assert len(data) >= size
+            self.packets.append(data[:size].hex(" "))
+            data = data[size:]
+
+    @staticmethod
+    def checksum(data):
+        """x^16 + x^12 + x^5 + 1 from all ones, low bit first."""
+        value = 0xFFFF
+        for b in data:
+            value ^= b
+            for _ in range(8):
+                value = value >> 1 ^ (0x8408 if value & 1 else 0)
+        return value
+
+
+async def mipi_dsi_lp(bench):
+    w = await bench.open(program("mipi_dsi_lp"))
+    lane, back, sent = LowPowerLane(w), [], []
+    long = bytes(range(0xF5, 0xFF)) + bytes([0, 0x55, 0xAA])
+    for header, data, packet in [
+            ("29 01 00", "01", "29 01 00 06 01 0e 1e"),                        # AN4860, figure 29, with ECC and checksum
+            ("21 00 00", "", "21 00 00 12"),                                   # H sync start, its ECC is in the source above
+            ("39 03 00", "44 02 15", None),                                    # AN4860, figure 57: the tearing signal at line 533
+            ("05 11 00", "", None), ("08 0f 0f", "", None), ("d5 ff ff", "", None), ("23 aa 55", "", None),
+            ("39 00 00", "", None), ("39 0d 00", long.hex(" "), None)]:
+        head, data = bytes.fromhex(header), bytes.fromhex(data)
+        words = [int.from_bytes(x, "little") for x in [head] + [data[i:i + 4] for i in range(0, len(data), 4)]]
+        w.send(words)
+        await w.play(60e-6 + (len(words) + 1) * w.latency, until=lambda: len(w.words[0]) == len(sent) + 1)
+        await w.play(1e-6)
+        sent.append(head + data)
+        assert len(lane.packets) == len(sent), "a packet for each request"
+        got = bytes.fromhex(lane.packets[-1])
+        assert got[:3] == head and got[4:4 + len(data)] == data and len(got) == 4 + (len(data) + 2 if head[0] & 15 > 8 else 0)
+        assert packet in (None, lane.packets[-1]), lane.packets[-1]
+        back.append(int.from_bytes(got[:4], "little"))
+        assert w.words[0] == back
+    eight = [b - a for a, b in zip(lane.marks, lane.marks[7:])]
+    assert min(eight) <= w.units(705e-9), "10 Mbit/s within a byte"
+    assert not await w.flags()
+    return w
+
+
 CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe, "i3c": i3c,
-         "dp_aux": dp_aux}
+         "dp_aux": dp_aux, "mipi_dsi_lp": mipi_dsi_lp}
