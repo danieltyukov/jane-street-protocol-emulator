@@ -3,8 +3,8 @@
 # Vernier
 
 A chip that speaks hardware protocols from firmware: four small processors that share eight pins, and that can place and
-time every edge **between** two clock cycles. An entry for the Jane Street
-[protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), for IHP's
+time every edge **between** two clock cycles. By team **Off the Clock** (Daniel Tyukov), for the Jane Street
+[protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), in IHP's
 130 nm CMOS5L process through Tiny Tapeout, 8x4 tiles.
 
 **[Open the page](https://danieltyukov.github.io/jane-street-protocol-emulator/)** to place an edge, follow it down to the transistors that
