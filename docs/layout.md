@@ -78,6 +78,11 @@ Switching a check off leaves a hole, so [`scripts/power_grid.py`](../scripts/pow
 memory's layout, drops an obstruction from its own copy of the abstract only where the layout is empty, and then has every
 shape of both supply nets checked for a connection. The chip itself is made with the files as they come.
 
+The finished layout passes: all shapes of `VPWR` and `VGND` are connected, the memories included, and the comparison of layout and
+netlist covers the supplies as well. The build's own report still lists 13,136 power grid violations. They are counted when the supply
+stripes have just been drawn. The next step extends the stripes over the memories
+([`odb_stripes.py`](../odb_stripes.py)), and the number is not counted again after it.
+
 ## Two sets of constraints
 
 A latch lets data through while it is open. Timing analysis follows each of those paths, which is right for the final check
