@@ -438,5 +438,97 @@ async def quadrature_decoder(bench):
     return w
 
 
+# -- Apple Desktop Bus: https://www.lopaciuk.eu/2021/03/26/apple-adb-protocol.html with the table of times from Apple's "Guide to the
+#    Macintosh Family Hardware", which is not on the net itself, and Microchip's AN591,
+#    https://ww1.microchip.com/downloads/en/AppNotes/00591b.pdf. Its example is the command 0010 1100: device 2, Talk, register 0.
+
+class AdbDevice:
+    """A keyboard or mouse. It checks the computer's pulses, obeys commands to its address, and when it has something to say while
+    another is asked, it holds the stop bit. Its own clock may be up to 30 % off."""
+
+    def __init__(self, w, address, registers, cell=100e-6, wants=False):
+        self.w, self.address, self.registers, self.cell, self.wants = w, address, registers, cell, wants
+        self.fell = self.rose = None
+        self.state, self.bits, self.quiet, self.held, self.bus = "idle", [], 0, 0, [self]     # held: until when it holds the wire
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        t /= w.units(1)
+        if pin or t < self.quiet:
+            return
+        near = lambda x, nominal, part: abs(x - nominal) <= part * nominal + 2 * w.grid
+        if level:
+            low, self.rose = t - self.fell, t
+            if self.state != "data" and near(low, 800e-6, 0.03):
+                assert self.before > 97e-6, "the last bit before was cut off"
+                self.state, self.bits = "sync", []
+            elif self.state in ("command", "data"):
+                stop = len(self.bits) == (8 if self.state == "command" else 17)
+                asked = stop and any(abs(d.held - t) < 1e-8 for d in self.bus)
+                right = near(low, 70e-6, 0.03) or asked if stop else near(low, 65e-6, 0.05) or near(low, 35e-6, 0.05)
+                assert right, f"low for {low * 1e6:.1f} us"
+                if stop and self.state == "command":
+                    self._obey(t)
+                elif stop:
+                    self._store()
+                else:
+                    self.bits.append(int(low < 50e-6))
+            return
+        if self.state == "sync":
+            assert near(t - self.rose, 65e-6, 0.03), "sync"
+            self.state = "command"
+        elif self.state == "wait":
+            assert 140e-6 <= t - self.rose <= 260e-6, "time from stop to start"
+            self.state = "data"
+        elif self.state in ("command", "data"):
+            assert near(t - self.fell, 100e-6, 0.03), "a bit"
+            if self.state == "command" and len(self.bits) == 8 and self.wants and word_of(self.bits[3::-1]) != self.address:
+                w.drive(0, 0, w.units(t + 2e-6))
+                self.held = t + 3 * self.cell
+                w.drive(0, None, w.units(self.held))
+        self.fell, self.before = t, t - self.fell if self.fell else 1
+
+    def _obey(self, t):
+        address, kind, register = word_of(self.bits[3::-1]), word_of(self.bits[5:3:-1]), word_of(self.bits[7:5:-1])
+        self.state, self.bits, self.register = "idle", [], register
+        if address == self.address and kind == 3 and register in self.registers:
+            t += 2 * self.cell
+            for b in [1] + bits_of(self.registers[register], 16)[::-1] + [0]:
+                self.w.drive(0, 0, self.w.units(t))
+                self.w.drive(0, None, self.w.units(t + self.cell * (0.35 if b else 0.65)))
+                t += self.cell
+            self.quiet, self.wants = t, False
+        elif address == self.address and kind == 2:
+            self.state = "wait"
+
+    def _store(self):
+        assert self.bits[0] == 1, "a start bit is a 1"
+        self.registers[self.register] = value = word_of(self.bits[:0:-1])
+        self.state = "idle"
+        if self.register == 3:
+            self.address = value >> 8 & 15
+
+
+async def adb(bench):
+    w = await bench.open(program("adb"), modes={0: "od"})
+    keyboard = AdbDevice(w, 2, {0: 0x00FF, 3: 0x6202}, cell=72e-6, wants=True)              # a has been pressed; fast
+    mouse = AdbDevice(w, 3, {3: 0x6301}, cell=128e-6)                                       # has not moved; slow
+    keyboard.bus = mouse.bus = [keyboard, mouse]
+    w.send([0x3C])
+    await w.play(4e-3 + 2 * w.latency, until=lambda: w.words[0])
+    assert w.words[0] == [0x20000], "the mouse has nothing new, the keyboard asks for service"
+    w.send([0x2C])
+    await w.play(6e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 2)
+    assert w.words[0][1:] == [0x100FF] and not await w.flags()
+    if w.grid:                                                                              # enough for the simulated chip
+        return w
+    w.send([0x68FE012B, 0x2C, 0x8F, 0x3F])                                                  # register 3: from now on at address 8
+    await w.play(20e-3 + 5 * w.latency, until=lambda: len(w.words[0]) == 6)
+    assert keyboard.address == 8 and mouse.address == 3
+    assert w.words[0][2:] == [0, 0, 0x168FE, 0x16301], [hex(x) for x in w.words[0]]
+    assert not await w.flags()
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
-         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder}
+         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb}
