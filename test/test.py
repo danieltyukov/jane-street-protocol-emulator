@@ -5,6 +5,7 @@ The same scenarios run on the reference model in test/model. This file also runs
 """
 import os
 import pathlib
+import random
 import shutil
 import sys
 import tempfile
@@ -116,6 +117,82 @@ next:   pop  r0
             late += not status.words
         assert got == [delay * 256], f"after {delay} clocks: {got}"
     assert late > 46, "no word came while a frame was on its way"
+
+
+@cocotb.test()
+async def memories_through_the_host(dut):
+    """Both memories give back what was written, to their first and last words, in bursts and word by word, while a thread keeps
+    data memory busy. A frame that breaks off leaves alone the word it has not finished, and the frame after it."""
+    w = await Chip(dut).open(assemble(".thread 0\n li r1, 0\nagain: ld r2, [r1 + 9]\n beq r1, r1, again"))
+    rng, frame = random.Random(1), w.host.frame
+    for first in (0x400, 0x4F8, 0x003, 0x1F8):              # the thread's program lies in the first three words
+        if first == 0x003:
+            await w.host.stop(0)
+        words = [rng.getrandbits(32) for _ in range(8)]
+        await w.host.write(first, *words)
+        assert await w.host.read(first, 8) == words
+        assert [await w.host.read(first + i) for i in (7, 0, 4)] == [words[i] for i in (7, 0, 4)]
+        for bits in (31, 17, 1):
+            await frame((0x8000 | first) << bits | rng.getrandbits(bits), 16 + bits)
+            assert await w.host.read(first) == words[0], f"{bits} bits of a word were written"
+        for count in (9, 20, 24, 37, 40):                   # in the header, in the idle bits, behind them, in the word
+            await frame(first + 5 << 40 >> 56 - count, count)
+            assert await w.host.read(first + 1, 2) == words[1:3], f"after a frame of {count} bits"
+
+
+@cocotb.test()
+async def status_word(dut):
+    """Every bit of the status, and the output pin that shows the same, before and after what it reports."""
+    prog = assemble("""
+.thread 0
+        pop  r0
+        push r0
+        push r0
+        halt
+.thread 1
+        pop  r0
+        pin  2, 0
+        halt
+.thread 2
+        pop  r0
+bad:    halt
+.thread 3
+        pop  r0
+        push r0
+        halt""")
+    prog.words[prog.symbols["bad"]] = 31 << 27              # an unused operation code
+    w = await Chip(dut).open(prog)
+
+    async def expect(running, words=0, thread=0, flag=0, fault=0, mail=0):
+        got = await w.host.frame(0x800, 16)
+        care = 0xFFFF if words else 0xFFE7                  # with no word there is no thread it comes from
+        want = (words > 0) << 15 | mail << 14 | fault << 13 | flag << 12 | running << 8 | words << 5 | thread << 3 | 5
+        assert got & care == want, f"status {got:016b}, not {want:016b}"
+        assert int(dut.uo_out.value) >> 1 == fault << 6 | flag << 5 | running << 1 | (words > 0)
+
+    async def mail(thread):
+        await w.host.write(MAIL + thread, 0x100 + thread)
+        await w._clocks(60)
+
+    await expect(0b1111)
+    await mail(1)
+    await expect(0b1101, flag=1)
+    await mail(2)
+    await expect(0b1001, flag=1, fault=1)
+    await mail(3)
+    await expect(0b0001, flag=1, fault=1, words=1, thread=3)
+    await mail(0)
+    await expect(0b0000, flag=1, fault=1, words=3, thread=3)
+    await mail(1)                                           # which has halted and does not fetch it
+    await expect(0b0000, flag=1, fault=1, words=3, thread=3, mail=1)
+    assert await w.host.read(FIFO) == 0x103
+    await expect(0b0000, flag=1, fault=1, words=2, thread=0, mail=1)
+    await w.host.poll()
+    assert w.words[0] == [0x100, 0x100]
+    await w.host.clear()
+    await expect(0b0000, fault=1, mail=1)
+    await w.host.start(2)                                   # a start clears the fault
+    await expect(0b0100, mail=1)
 
 
 @cocotb.test()
