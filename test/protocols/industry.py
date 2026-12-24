@@ -10,6 +10,20 @@ def highs(w, pin, start=0.0):
     return [(t, end) for (t, v), (end, _) in zip(wave, wave[1:]) if v and t >= start]
 
 
+def bits_of(value, count):
+    """The highest bit first."""
+    return [value >> i & 1 for i in reversed(range(count))]
+
+
+def remainder(bits, width, poly, start=0):
+    """A checksum as the descriptions define it: what is left of the bits after division by the polynomial."""
+    left = start
+    for bit in bits:
+        left = left << 1 ^ (poly if left >> width - 1 ^ bit else 0)
+        left &= (1 << width) - 1
+    return left
+
+
 def near(value, wanted, share):
     """Within a share of what is wanted."""
     return abs(value - wanted) <= share * wanted
@@ -102,5 +116,148 @@ async def sent(bench, frame=0):
     return w
 
 
+# -- BiSS-C: https://biss-interface.com/wp-content/uploads/2024/07/BiSS_C_unidirectional_protocol_A3en.pdf (frame, times),
+#    https://www.renishaw.com/media/pdf/en/31fbd77e312d424c94265cb0401f1218.pdf (an encoder: position, error, warning, checksum)
+#    and https://biss-interface.com/wp-content/uploads/2025/07/BiSS_AN21_appnote_A1en.pdf (data 010011010101, checksum 1c)
+
+class BissEncoder:
+    """Samples its position at the first rising edge of MA, answers after the second, and shows a bit after every other one."""
+
+    def __init__(self, w, count, delay, busy=3e-6, timeout=12.5e-6):
+        self.w, self.count, self.delay, self.busy, self.timeout = w, count, delay, busy, timeout
+        self.position, self.flags, self.flip, self.there = 0, 3, 0, True
+        self.rises, self.fell, self.bits, self.frames, self.ready = [], 0, None, 0, 0
+        w.watch(self.edge)
+
+    def show(self, level, t):
+        self.w.drive(1, level, t + self.w.units(self.delay))
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        now = t / w.units(1)
+        if not level:
+            assert self.rises or t >= self.ready, "a request before the timeout was over"
+            assert not self.rises or near(now - self.rises[-1], self.half, 0.05), "duty cycle"
+            self.half, self.fell = self.half if self.rises else None, now
+            return
+        half = now - self.fell
+        assert 50e-9 - w.grid <= half <= 12.5e-6 and (not self.rises or near(half, self.half, 0.05)), "a clock of 80 kHz to 10 MHz"
+        self.half = half
+        self.rises.append(now)
+        if len(self.rises) == 1:
+            data = bits_of(self.position << 2 | self.flags, self.count + 2)
+            self.bits = [1, 0] + data + bits_of(remainder(data, 6, 0x03) ^ 0x3F ^ self.flip, 6)
+        if not self.there or len(self.rises) == 1:
+            pass
+        elif len(self.rises) == 2:
+            self.show(0, t)
+        elif self.bits is None:
+            raise AssertionError("more clock pulses than bits")
+        elif self.bits and now - self.rises[0] > self.busy:
+            self.show(self.bits.pop(0), t)
+        elif not self.bits:                                           # the last pulse: no clock from here on until the timeout
+            self.show(0, t)
+            self.bits, self.ready = None, t + w.units(self.timeout)
+            w.later(self.ready, self.over)
+        if not self.there:
+            count = len(self.rises)
+            w.later(t + w.units(40e-6), lambda *_: self.rises.clear() if len(self.rises) == count else None)
+
+    def over(self, t):
+        self.show(1, self.ready)
+        self.rises, self.frames = [], self.frames + 1
+
+
+async def biss_c(bench, metres=2, count=26):
+    w = await bench.open(program("biss_c", BITS=count), modes={1: "in"})
+    dev = BissEncoder(w, count, 42.5e-9 + metres * 10e-9)
+    positions = [0x2ABCDEF, 1] if count == 26 else [0b0100110101]
+    answers = []
+    for position, flags, flip in [(p, 3, 0) for p in positions] + [(positions[0], 1, 0), (positions[-1], 3, 0x10)]:
+        dev.position, dev.flags, dev.flip = position, flags, flip
+        answers += [position, flags | 4 * bool(flip)]
+        w.send([0])
+        await w.play(90e-6 + 4 * w.latency, until=lambda: len(w.words[0]) == len(answers))
+        assert w.words[0] == answers
+    assert count != 10 or remainder(bits_of(0b010011010101, 12), 6, 0x03) ^ 0x3F == 0x1C, "the published example"
+    await w.play(30e-6)
+    assert dev.frames == len(answers) // 2
+    dev.there = False
+    w.send([0])
+    await w.play(0.2e-3 + 2 * w.latency, until=lambda: len(w.words[0]) > len(answers))
+    assert w.words[0][len(answers):] == [0xFFFFFFFF] and not await w.flags() and not await w.flags(1)
+    return w
+
+
+# -- SSI: https://cdn.sick.com/media/docs/9/79/079/technical_information_ssi_interface_description_en_im0100079.pdf (figure 2,
+#    table 1 with the Gray code, the multiturn format with an error bit) and
+#    https://files.pepperl-fuchs.com/webcat/navi/productInfo/45/453585a.pdf (monoflop time 10 to 30 us, from the last falling edge)
+
+GRAY = [0b0000, 0b0001, 0b0011, 0b0010, 0b0110, 0b0111, 0b0101, 0b0100, 0b1100, 0b1101, 0b1111, 0b1110, 0b1010, 0b1011, 0b1001, 0b1000]
+
+
+class SsiEncoder:
+    """Holds its position from the first falling edge until the clock has rested for the monoflop time."""
+
+    def __init__(self, w, bits, monoflop, late=0.45):
+        self.w, self.bits, self.monoflop, self.late = w, bits, monoflop, late
+        self.position, self.error, self.there = 0, 0, True
+        self.shift, self.edges, self.sequences = None, [], []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        self.edges.append(t / w.units(1))
+        if not level:
+            if self.shift is None:
+                gray, self.held = 0, self.position
+                for i in reversed(range(0, self.bits + 3, 4)):         # four bits at a time from the table, joined where they meet
+                    digit = GRAY[self.position >> i & 15] ^ (self.position >> i + 4 & 1) << 3
+                    gray |= digit << i
+                self.shift = bits_of(gray, self.bits) + [self.error]
+            count = len(self.edges)
+            w.later(t + w.units(self.monoflop), lambda *_: self.rest(count))
+        elif self.there:
+            half = self.edges[-1] - self.edges[-2]
+            w.drive(1, self.shift.pop(0) if self.shift else 0, t + w.units(self.late * 2 * half))
+
+    def rest(self, count):
+        if len(self.edges) > count + 1:
+            return                                                    # the clock went on
+        steps = [b - a for a, b in zip(self.edges, self.edges[1:])]
+        assert 0.25e-6 <= min(steps) and max(steps) <= 5e-6 and near(max(steps), min(steps), 0.05), "a clock of 100 kHz to 2 MHz"
+        assert len(self.edges) == 2 * (self.bits + 1), "one pulse for each bit"
+        self.sequences.append(self.held)
+        self.shift, self.edges = None, []
+        if self.there:
+            self.w.drive(1, 1)
+
+
+async def ssi(bench):
+    w = await bench.open(program("ssi"), modes={1: "in"})
+    dev = SsiEncoder(w, 25, 29e-6)
+    dev.position, dev.error = 1234 << 13 | 5678, 0
+    w.send([0, 0])                                                    # the second request comes long before the pause is over
+    await w.play(0.1e-3 + 2 * w.latency, until=lambda: dev.edges)
+    first, dev.position = dev.position, 0x0F1E2D3                     # the shaft turns on while the position is being sent
+    await w.play(0.3e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 2)
+    assert w.words[0] == [first, 0x0F1E2D3], "each of them as it was when its request began"
+    await w.play(40e-6)
+    dev.position, dev.error = 0x1FFFFFF, 1
+    w.send([0])
+    await w.play(0.2e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 3)
+    assert w.words[0][2] == 0x81FFFFFF, "the error bit"
+    await w.play(40e-6)
+    assert dev.sequences == [first, 0x0F1E2D3, 0x1FFFFFF]
+    dev.there = False
+    w.send([0])
+    await w.play(0.2e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 4)
+    assert w.words[0][3] >> 31 and not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
-         "sent": sent, "sent_pause": lambda bench: sent(bench, 300)}
+         "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
+         "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi}
