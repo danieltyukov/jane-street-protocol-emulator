@@ -21,7 +21,11 @@ when it should: the broken versions below are part of the test suite.
 `test/lockstep/run.py` writes programs that use all instructions with random operands, random settings and random
 input signals. The comparison includes sub-clock times: the RTL runs with modelled delay lines, and an edge has to
 be within one delay step of the time the model gives. Half of the runs also shift each pin by a random skew.
-80 of 80 programs agree on the current RTL.
+
+Agreement alone says little if the programs never reach the difficult situations. So 13 small mistakes are put into the
+design, one at a time, and the programs have to notice each: a comparison that ignores signs, a late limit one
+clock too short, a queue that does not wait when it is full, the wrong thread winning a shared pin, and so on. Three
+of them went unnoticed at first, and the generator was changed until they were caught.
 
 ## Proofs
 
@@ -46,7 +50,7 @@ A proof is only as good as its ability to fail, so six broken versions are prove
 | the latches take their data a clock early | `a_same` |
 | the latches open while the clock is low | `a_same` |
 
-The unit benches of the placer and the timer have broken versions of their own, listed in `test/unit/run.sh`.
+The unit benches of the placer and the timer have 13 broken versions of their own, listed in `test/unit/run.sh`.
 
 ## Judges we did not write
 

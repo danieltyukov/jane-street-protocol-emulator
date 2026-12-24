@@ -42,6 +42,7 @@ model:
 SEEDS ?= 24
 lockstep:
 	$(PY) test/lockstep/run.py --seeds $(SEEDS) --cycles 3000 --jobs 4
+	./test/lockstep/broken.sh
 
 # Each simulation gets its own copy of test/, so they can run at the same time.
 define simulate

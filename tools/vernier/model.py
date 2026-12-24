@@ -95,7 +95,7 @@ class World:
             for clock_, tid, word in replay.get("mail", ()):
                 self.at(clock_ * UNITS, self._post, tid, word, phase=TIMER)
             for clock_ in replay.get("taken", ()):
-                self.at(clock_ * UNITS, lambda: self.taken.append(self.to_host.popleft()), phase=TIMER)
+                self.at(clock_ * UNITS, lambda: self.taken.append(self.to_host.popleft() if self.to_host else None), phase=TIMER)
         for tid, pc in program.entry.items():
             t = self.threads[tid]
             t.pc, t.running = pc, True

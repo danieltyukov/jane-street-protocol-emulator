@@ -30,7 +30,7 @@ jobs:
         run: python -m pytest -q test/model
 
       - name: Random programs, chip against model
-        run: python test/lockstep/run.py --seeds 60 --cycles 3000 --jobs 4
+        run: python test/lockstep/run.py --seeds 60 --cycles 3000 --jobs 4 && JOBS=4 ./test/lockstep/broken.sh
 
       - name: Protocols on the chip
         run: |

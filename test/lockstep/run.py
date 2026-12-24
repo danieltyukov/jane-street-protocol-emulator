@@ -27,9 +27,11 @@ from vernier.asm import assemble  # noqa: E402
 from vernier.model import World  # noqa: E402
 
 
-def thread_source(rng, tid, length):
+def thread_source(rng, tid, length, shared):
     """A thread that mixes everything. r7 is kept as a time limit, r6 as a loop counter."""
     pins = [tid, tid + 4]                    # threads share pins now and then, to test who goes first
+    if shared is not None:
+        pins[0] = shared                     # all threads on one pin, so that they often want it in the same clock
     if rng.random() < 0.3:
         pins.append(rng.randrange(8))
     mask = sum({1 << p for p in pins})
@@ -98,10 +100,12 @@ def thread_source(rng, tid, length):
             L.append(f"signal {rng.randrange(16)}")
             if rng.random() < 0.5:
                 L += [f"signal {1 << tid}", "await"]
-        elif k < 0.965:
+        elif k < 0.96:
             L += list(setup())
+        elif k < 0.97:
+            L += [f"push {reg()}" for _ in range(rng.choice([1, 1, 7]))]      # the queue holds four
         elif k < 0.98:
-            L.append(rng.choice([f"push {reg()}", f"push {reg()}", f"pop {reg()}"]))
+            L += [f"pop {reg()}" for _ in range(rng.choice([1, 2]))]
         elif k < 0.985:
             L += ["gett r4", f"add r4, r4, {rng.randrange(-300, 3000)}", "sett r4"]
         elif k < 0.99:
@@ -128,7 +132,8 @@ def stimulus(rng, cycles):
 def compare(seed, cycles, exe, keep, detailed=None):
     rng = random.Random(seed)
     who = rng.choice([1, 15, 15, rng.randrange(1, 16)])
-    src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 90))) for t in range(4) if who >> t & 1)
+    shared = rng.choice([None, None, None, rng.randrange(8)])
+    src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 90), shared)) for t in range(4) if who >> t & 1)
     prog = assemble(src)
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(keep or tmp)
