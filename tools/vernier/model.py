@@ -15,7 +15,8 @@ LEAD = 10        # clocks an action must be queued ahead of its time
 SEEN = 5         # clocks from an input edge, rounded up to a clock, until a program can use it
 AHEAD = 9        # clocks before its time an action leaves the thread's queue
 PLACE = 3        # clocks from a pin's queue to the edge
-DEPTH = 4        # entries in every queue
+ACTIONS = 3      # entries in a thread's queue
+DEPTH = 4        # entries in every other queue
 MUTE = 7         # clocks after `cfg timed` in which edges are ignored
 
 # Order of what happens in one clock. Everything before STEP is what the slot of this clock can see.
@@ -37,7 +38,8 @@ class Thread:
         self.n, self.run, self.last, self.level = 0, 0, 1, 1                      # sending
         self.next, self.todo, self.got, self.data, self.moves = 0, 0, 0, 0, False    # sampling
         self.rx_run, self.rx_last, self.rx_line, self.plan = 0, 1, 1, 0
-        self.drained, self.muted, self.popped, self.started = 0, -1, -1, -1       # clocks
+        self.muted, self.popped, self.started = -1, -1, -1                         # clocks
+        self.msb = 0
         self.seen_edge = (-1, 0, 1)                      # last edge of its timer: (clock, time, level)
         self.was = (-1, 0, 0)                            # sampler before the latest change: (clock, next, todo)
 
@@ -55,13 +57,6 @@ class Thread:
             self.was = (clock, self.next, self.todo)
         self.next = self.next if next is None else next & M32
         self.todo = self.todo if todo is None else todo
-
-    def drain(self, clock):
-        """Edges that T has moved past leave the queue, one in every clock before this one."""
-        for _ in range(min(clock - self.drained, DEPTH)):
-            if self.stale():
-                self.edges.popleft()
-        self.drained = max(clock, self.drained)
 
     def stale(self):
         return bool(self.edges) and before(self.edges[0][0], self.T - isa.EARLY & M32)
@@ -256,7 +251,6 @@ class World:
         if self.cycle <= t.muted:
             return
         if t.cfg[3] >> 3 & 1 and t.running:
-            t.drain(self.cycle)
             if len(t.edges) >= DEPTH:
                 t.flags.add("lost")
             else:
@@ -266,13 +260,10 @@ class World:
         if follow and todo and c & 7 == c >> 4 & 7:
             half, quarter, man = t.cfg[0] // 2, t.cfg[0] // 4, t.cfg[4] & 7 == 2
             d = signed(when - nxt)
-            if d >= 0:
-                err = d - (quarter if man else half)
-            elif not man:
-                err = d + half
-            else:
-                err = d + half + quarter if d < -half else d + quarter
-            self.at(self.now + UNITS, self._pull, t, err >> (follow - 1), phase=PULL)
+            if -t.cfg[0] <= d < 0:
+                early = d + half
+                err = (early if early < 0 else d) + quarter if man else early
+                self.at(self.now + UNITS, self._pull, t, err >> (follow - 1), phase=PULL)
 
     def _pull(self, t, by):
         if t.started != self.cycle:                      # a new start in the same clock wins
@@ -308,7 +299,7 @@ class World:
             t.rx_run = t.rx_run + 1 & 15 if v and not extra else 0
         t.rx_line, t.rx_last = raw, v
         if not extra:
-            t.data = t.data << 1 & M32 | v if t.cfg[4] >> 4 & 1 else t.data | v << (t.got & 31)
+            t.data = t.data << 1 & M32 | v if t.msb else t.data | v << (t.got & 31)
             t.got += 1
             self._crc(t, v, 2)
         t.sampler(self.cycle, next=t.next + t.cfg[0], todo=t.todo - (not extra))
@@ -317,22 +308,20 @@ class World:
 
     # -- bit engine
     def _crc(self, t, bit, source):
-        width, feed = t.cfg[10] & 63, t.cfg[10] >> 6 & 3
-        if feed == source:
-            top = t.cfg[9] >> (width - 1 & 63) & 1
-            t.cfg[9] = (t.cfg[9] << 1 ^ (t.cfg[8] if top ^ bit else 0)) & ((1 << width) - 1)
+        if t.cfg[10] == source:
+            t.cfg[9] = t.cfg[9] << 1 & M32 ^ (t.cfg[8] if t.cfg[9] >> 31 ^ bit else 0)
 
-    def _bits(self, t, word, count, tx, rx, only):
+    def _bits(self, t, word, count, tx, rx, msb):
         """One slot of send, recv or both. Returns whether the instruction is done."""
-        if rx and t.n == 0 and t.todo or tx and self._depth(t) >= DEPTH:
+        if rx and t.n == 0 and t.todo or tx and self._depth(t) >= ACTIONS:
             return False
         stuff, equal = t.cfg[7] & 15, t.cfg[7] >> 4 & 1
         data, sck, code = t.cfg[1], t.cfg[2], t.cfg[4] & 7
         owed, over = bool(tx and stuff and t.run >= stuff), t.n == count
         if rx and t.n == 0:
             t.sampler(self.cycle + 1, next=t.T + self._mid(t), todo=count)
-            t.got, t.data, t.started = 0, 0, self.cycle + 1
-            t.moves = bool(only and (stuff or t.cfg[11] & 7))
+            t.got, t.data, t.msb, t.started = 0, 0, msb, self.cycle + 1
+            t.moves = bool(not tx and (stuff or t.cfg[11] & 7))
             self._plan(t, self.cycle + 2)
         parks = tx and sck >> 3 & 1 and not sck >> 5 & 1
         km = 1 << (sck & 7) if sck >> 3 & 1 else 0
@@ -343,7 +332,7 @@ class World:
             if owed:
                 bit = 1 - t.last if equal else 0
             else:
-                bit = word >> (count - 1 - t.n if t.cfg[4] >> 4 & 1 else t.n) & 1
+                bit = word >> (count - 1 - t.n if msb else t.n) & 1
                 self._crc(t, bit, 1)
             t.run = (t.run + 1 & 15 if bit == t.last else 1) if equal else (t.run + 1 & 15 if bit else 0)
             t.level = t.level ^ 1 - bit if code == 1 else bit
@@ -363,12 +352,10 @@ class World:
             return
         if not before(self.now & M32, t.T):
             t.past = True
-        t.drain(self.cycle)
-        pc, held, stale = t.pc, len(t.edges), t.stale()
+        pc, stale, first = t.pc, t.stale(), t.edges[0] if t.edges else None
         nxt = self._execute(t)
-        if stale and len(t.edges) == held:
+        if stale and t.edges and t.edges[0] is first:             # one old edge leaves in every slot
             t.edges.popleft()
-        t.drained = self.cycle + 1
         if nxt is not None:
             t.pc, t.n = nxt, 0
             if self.trace is not None:
@@ -383,7 +370,7 @@ class World:
         """Returns the next program counter, or None if the instruction has to wait."""
         op, rd, ra, rb, imm = isa.fields(self.imem[t.pc])
         name, r, now = isa.OPNAME.get(op), t.r, self.now & M32
-        word, a, nxt = self.imem[t.pc], r[ra], t.pc + 1 & 1023
+        word, a, nxt = self.imem[t.pc], r[ra], t.pc + 1 & 511
         if name == "alu":
             r[rd] = isa.alu(imm & 7, a, r[rb])
         elif name == "alui":
@@ -395,11 +382,11 @@ class World:
         elif name == "br":
             b = signed(rb << 7 | imm >> 11, 10) & M32 if imm >> 10 & 1 else r[rb]
             if rd < 6 and isa.taken(rd, a, b):
-                nxt = imm & 1023
+                nxt = imm & 511
         elif name == "jal":
-            r[rd], nxt = nxt, imm & 1023
+            r[rd], nxt = nxt, imm & 511
         elif name == "jr":
-            nxt = a & 1023
+            nxt = a & 511
         elif name == "ld":
             at = a + signed(imm, 18)
             if at >> 8 & 1:                                        # the CRC as it is a clock later
@@ -424,18 +411,20 @@ class World:
             if before(now, t.T + signed(imm, 18) & M32):
                 return None
         elif name in ("pin", "pinr"):
-            if self._depth(t) >= DEPTH:
+            if self._depth(t) >= ACTIONS:
                 return None
             self._push_action(t, imm >> 8 & 255, imm & 255 if name == "pin" else a)
         elif name == "edge":
             limit = t.T + a & M32
-            if t.edges and not t.stale() and before(t.edges[0][0], limit):
+            if t.stale():
+                return None
+            if t.edges and before(t.edges[0][0], limit):
                 when, level = t.edges.popleft()
                 if not imm >> 10 & (1 if level else 2):
                     return None
                 t.T = r[rd] = when
             elif not before(now - SEEN * UNITS & M32, limit):
-                nxt = imm & 1023
+                nxt = imm & 511
             else:
                 return None
         elif name == "input":
@@ -448,8 +437,7 @@ class World:
             idle = not t.todo
             if (i <= 2 or 4 <= i <= 7) and not (idle and not self._depth(t)) or (i == 3 or i >= 8) and not idle:
                 return None                                        # actions or samples still use the old value
-            t.cfg[i] = v & {0: 0xFFFFFF, 1: 255, 2: 63, 3: 127, 4: 31, 5: 0xFFFFF, 6: 0xFFFFF, 7: 31, 10: 255,
-                            11: 7}.get(i, M32)
+            t.cfg[i] = v & {0: 0xFFFFFF, 1: 255, 2: 63, 3: 127, 4: 7, 5: 0xFFFFF, 6: 0xFFFFF, 7: 31, 10: 3, 11: 7}.get(i, M32)
             if i == 3:
                 t.edges.clear()
                 t.muted = self.cycle + MUTE
@@ -462,7 +450,7 @@ class World:
             elif i == 7:
                 t.run, t.rx_run, t.rx_last = 0, 0, 1
         elif name in ("send", "both", "recv"):
-            if not self._bits(t, a, imm & 63, name != "recv", name != "send", name == "recv"):
+            if not self._bits(t, a, imm & 63, name != "recv", name != "send", imm >> 6 & 1):
                 return None
         elif name == "get":
             if t.todo:

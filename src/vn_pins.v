@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // From queued actions to edges on eight pins.
 //
-// Every thread has a queue of four entries. Shortly before its time an entry moves on to the pins it names,
+// Every thread has a queue of three entries. Shortly before its time an entry moves on to the pins it names,
 // where the pin's skew is added. Each pin holds up to four coming changes and hands them to its edge placer.
 `default_nettype none
 `timescale 1ns / 1ps
@@ -22,9 +22,7 @@ module vn_pins #(parameter integer PS = 220) (
     input  wire [95:0]  s_period,
     input  wire [31:0]  s_data,
     input  wire [23:0]  s_clock,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  wire [19:0]  s_code,
-    /* verilator lint_on UNUSEDSIGNAL */
+    input  wire [11:0]  s_code,
     input  wire [79:0]  s_high0,
     input  wire [79:0]  s_high1,
     input  wire [87:0]  skew,           // signed, 1/256 clock, 11 bits per pin
@@ -33,6 +31,7 @@ module vn_pins #(parameter integer PS = 220) (
     output wire [7:0]   slip,           // an edge leaves later than it was asked to
     output wire [7:0]   close           // an edge follows too soon for its delay line to be set
 );
+  localparam integer DEPTH = 3;
   localparam [23:0] AHEAD = 24'd9;      // clocks before its time an action leaves the thread's queue
   localparam [4:0]  PLACE = 5'd3;       // clocks from the placer's request to the edge
 
@@ -44,15 +43,15 @@ module vn_pins #(parameter integer PS = 220) (
 
   genvar g, p;
   generate for (g = 0; g < 4; g = g + 1) begin : g_thread
-    reg [49:0] q [0:3];
-    reg [2:0]  used;
+    reg [49:0] q [0:DEPTH-1];
+    reg [1:0]  used;
     reg        second;                  // the first half of the head entry is out
     wire       push = act_v && thread == g[1:0];
     wire [31:0] h_time;
     wire [7:0]  h_mask, h_value;
     wire        h_two, h_bit;
     assign {h_time, h_mask, h_value, h_two, h_bit} = q[0];
-    wire [2:0] code   = s_code[5*g+:3];
+    wire [2:0] code   = s_code[3*g+:3];
     /* verilator lint_off UNUSEDSIGNAL */
     wire [7:0] dat    = s_data[8*g+:8];
     wire [23:0] period = s_period[24*g+:24];
@@ -68,27 +67,27 @@ module vn_pins #(parameter integer PS = 220) (
     wire [23:0] gap = at[31:8] - now;
     /* verilator lint_on UNUSEDSIGNAL */
     wire       near = gap[23] || gap <= AHEAD;
-    assign want[g]           = used != 3'd0 && near;
+    assign want[g]           = used != 2'd0 && near;
     // An action whose clock has passed goes out at once. Its true time would not fit the pin queue's five bits.
     assign w_time[13*g+:13]  = {gap[23] ? now[4:0] : at[12:8], at[7:0]};
     assign w_mask[8*g+:8]    = !second ? h_mask : (m_sck | ((man || pwm) ? m_data | m_not : 8'd0));
     assign w_value[8*g+:8]   = !second ? h_value : (lv ? m_data : m_not) | ((sck[4] ^ sck[5]) ? 8'd0 : m_sck);
-    assign full[g]  = used[2];
-    assign empty[g] = used == 3'd0;
+    assign full[g]  = used == DEPTH[1:0];
+    assign empty[g] = used == 2'd0;
     wire pop = grant[g] && (second || !h_two);
-    wire [2:0] left = used - {2'd0, pop};
+    wire [1:0] left = used - {1'd0, pop};
     integer i;
     always @(posedge clk or negedge rst_n)
-      if (!rst_n) begin used <= 3'd0; second <= 1'b0; end
-      else if (clear[g]) begin used <= 3'd0; second <= 1'b0; end
+      if (!rst_n) begin used <= 2'd0; second <= 1'b0; end
+      else if (clear[g]) begin used <= 2'd0; second <= 1'b0; end
       else begin
-        used <= left + {2'd0, push};
+        used <= left + {1'd0, push};
         if (grant[g]) second <= h_two && !second;
       end
     always @(posedge clk)
-      for (i = 0; i < 4; i = i + 1)
-        if (push && left == i[2:0]) q[i] <= {act_time, act_mask, act_value, act_two, act_bit};
-        else if (pop && i < 3)      q[i] <= q[i < 3 ? i + 1 : 3];
+      for (i = 0; i < DEPTH; i = i + 1)
+        if (push && left == i[1:0])   q[i] <= {act_time, act_mask, act_value, act_two, act_bit};
+        else if (pop && i < DEPTH-1)  q[i] <= q[i < DEPTH-1 ? i + 1 : i];
   end endgenerate
 
   // A thread's action goes to all its pins at once, or waits if a lower thread wants one of them or one is full.

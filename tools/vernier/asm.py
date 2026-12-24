@@ -5,6 +5,7 @@
     .thread 0             the next instruction is where this thread starts
     .equ NAME expression
     label:  adv 8.68us    times take ns, us, ms or clk; baud(115200) is one bit period
+    top(0x1021, 16)       a 16-bit value moved to the top of a word, as CRCs are kept
     liw r1, 10ms          any 32-bit constant, as li and lih
 
 Usage: python -m vernier.asm program.s [-o program.json]
@@ -60,6 +61,8 @@ class Assembler:
             return ~int(self._eval(n.operand))
         if isinstance(n, ast.BinOp) and type(n.op) in BINARY:
             return BINARY[type(n.op)](self._eval(n.left), self._eval(n.right))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "top" and len(n.args) == 2:
+            return int(self._eval(n.args[0])) << 32 - int(self._eval(n.args[1]))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and len(n.args) == 1:
             x, per = self._eval(n.args[0]), self.clock * isa.UNITS
             f = dict(ns=lambda: x * 1e-9 * per, us=lambda: x * 1e-6 * per, ms=lambda: x * 1e-3 * per,
@@ -108,7 +111,7 @@ class Assembler:
             return E("alui", self.reg(a[0]), self.reg(a[1]), fn, self.ranged(a[2], 18, True))
         if name in isa.COND:
             need(3)
-            t = self.ranged(a[2], 10)
+            t = self.ranged(a[2], 9)
             if self.is_reg(a[1]):
                 return E("br", isa.COND.index(name), self.reg(a[0]), self.reg(a[1]), t)
             k = self.ranged(a[1], 10, True)
@@ -138,7 +141,7 @@ class Assembler:
             need(4)
             if a[1] not in isa.KIND:
                 raise AsmError(f"'{a[1]}' is not rise, fall or either")
-            return E("edge", self.reg(a[0]), self.reg(a[2]), 0, isa.KIND[a[1]] << 10 | self.ranged(a[3], 10))
+            return E("edge", self.reg(a[0]), self.reg(a[2]), 0, isa.KIND[a[1]] << 10 | self.ranged(a[3], 9))
         if name == "cfg":
             need(2)
             if a[0] not in isa.CFG:
@@ -147,14 +150,15 @@ class Assembler:
             if self.is_reg(a[1]):
                 return E("cfg", 0, self.reg(a[1]), 0, i)
             return isa.OP["cfgi"] << 27 | i << 22 | self.ranged(a[1], 22)
-        if name in ("send", "both"):
+        if name in ("send", "both", "sendm", "bothm"):       # m: most significant bit first
             need(2)
-            return E(name, 0, self.reg(a[0]), 0, self.count(a[1]))
+            return E(name[:4], 0, self.reg(a[0]), 0, self.count(a[1]) | (len(name) - 4) << 6)
         one = dict(jr=lambda: E("jr", 0, self.reg(a[0])), sett=lambda: E("time", 0, self.reg(a[0]), 0, 2),
                    sync=lambda: E("sync", imm=self.ranged(a[0], 18)),
                    wait=lambda: E("wait", imm=self.ranged(a[0], 18, True)),
                    get=lambda: E("get", self.reg(a[0])), pop=lambda: E("pop", self.reg(a[0])),
                    push=lambda: E("push", 0, self.reg(a[0])), recv=lambda: E("recv", imm=self.count(a[0])),
+                   recvm=lambda: E("recv", imm=self.count(a[0]) | 64),
                    signal=lambda: E("signal", imm=self.ranged(a[0], 4)))
         one["in"] = lambda: E("input", self.reg(a[0]))
         if name in one:
@@ -162,7 +166,7 @@ class Assembler:
             return one[name]()
         if name == "jal":
             need(2)
-            return E("jal", self.reg(a[0]), imm=self.ranged(a[1], 10))
+            return E("jal", self.reg(a[0]), imm=self.ranged(a[1], 9))
         if name in ("halt", "await"):
             need(0)
             return E("halt" if name == "halt" else "wfs")
@@ -201,7 +205,7 @@ class Assembler:
                 elif name.startswith("."):
                     raise AsmError(f"unknown directive '{name}'")
                 else:
-                    args = [x.strip() for x in rest.split(",")] if rest.strip() else []
+                    args = [x.strip() for x in re.split(r",(?![^(]*\))", rest)] if rest.strip() else []
                     if name == "liw":            # any 32-bit constant, as two instructions
                         if len(args) != 2:
                             raise AsmError("liw takes 2 operands")

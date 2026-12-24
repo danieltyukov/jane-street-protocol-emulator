@@ -1,11 +1,11 @@
 # Tiny Tapeout project information
 project:
-  title:        "Reprogrammable Protocol Emulator"      # Project title
+  title:        "Vernier"      # Project title
   author:       "Daniel Tyukov"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Small programmable engine that runs serial protocols such as UART, SPI and I2C from firmware"      # One line description of what your project does
+  description:  "Programmable protocol engine that places and times pin edges between clock cycles"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     60000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
@@ -18,14 +18,23 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
+    - "vn_core.v"
+    - "vn_rx.v"
+    - "vn_pins.v"
+    - "vn_placer.v"
+    - "vn_timer.v"
+    - "vn_line.v"
+    - "vn_host.v"
+    - "vn_mem.v"
+    - "sram_bb.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
+  ui[0]: "host SCK"
+  ui[1]: "host MOSI"
+  ui[2]: "host CS (active low)"
   ui[3]: ""
   ui[4]: ""
   ui[5]: ""
@@ -33,24 +42,24 @@ pinout:
   ui[7]: ""
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "host MISO"
+  uo[1]: "interrupt"
+  uo[2]: "thread 0 runs"
+  uo[3]: "thread 1 runs"
+  uo[4]: "thread 2 runs"
+  uo[5]: "thread 3 runs"
+  uo[6]: "timing flag set"
+  uo[7]: "thread fault"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "protocol pin 0"
+  uio[1]: "protocol pin 1"
+  uio[2]: "protocol pin 2"
+  uio[3]: "protocol pin 3"
+  uio[4]: "protocol pin 4"
+  uio[5]: "protocol pin 5"
+  uio[6]: "protocol pin 6"
+  uio[7]: "protocol pin 7"
 
 # Do not change!
 yaml_version: 6

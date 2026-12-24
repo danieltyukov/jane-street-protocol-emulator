@@ -2,7 +2,7 @@
 """Encodings of docs/isa.md, shared by the assembler and the model."""
 
 UNITS = 256  # time units in one clock
-IMEM_WORDS = 1024
+IMEM_WORDS = 512
 DMEM_WORDS = 256
 CRC_ADDRESS = 0x100
 EARLY = UNITS  # how far before T an edge may lie and still count
@@ -14,7 +14,7 @@ OPNAME = {v: k for k, v in OP.items()}
 ALU = ["add", "sub", "and", "or", "xor", "shl", "shr", "sar"]
 COND = ["beq", "bne", "blt", "bge", "bltu", "bgeu"]
 KIND = dict(rise=1, fall=2, either=3)
-CFG = ["period", "data", "clock", "timed", "code", "high0", "high1", "stuff", "poly", "crc", "crclen", "follow"]
+CFG = ["period", "data", "clock", "timed", "code", "high0", "high1", "stuff", "poly", "crc", "feed", "follow"]
 
 M32 = 0xFFFFFFFF
 

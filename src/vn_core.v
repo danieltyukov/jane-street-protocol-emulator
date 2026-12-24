@@ -11,7 +11,7 @@ module vn_core #(parameter integer LEAD = 10) (
     input  wire         rst_n,
     input  wire [23:0]  now,
     // program memory: address now, word one clock later
-    output wire [9:0]   imem_addr,
+    output wire [8:0]   imem_addr,
     output wire         imem_busy,      // the fetching thread runs, so the host has to wait
     input  wire [31:0]  imem_word,
     // data memory
@@ -23,7 +23,7 @@ module vn_core #(parameter integer LEAD = 10) (
     // control
     input  wire [3:0]   start,
     input  wire [3:0]   stop,
-    input  wire [39:0]  entry,
+    input  wire [35:0]  entry,
     output reg  [3:0]   running,
     output reg  [3:0]   fault,
     // pin actions
@@ -42,16 +42,19 @@ module vn_core #(parameter integer LEAD = 10) (
     output wire [31:0]  rx_time,
     output wire [5:0]   rx_count,
     input  wire [3:0]   rx_busy,
-    input  wire [127:0] rx_data,
-    input  wire [127:0] rx_after,       // start of the bit after the last one
-    input  wire [3:0]   rx_moves,       // `get` sets T to it: recv with bit stuffing or clock recovery
     output wire         rx_only,
+    output wire         rx_msb,         // first bit received is the most significant
+    input  wire [31:0]  rx_data,        // of the thread in execute, like everything up to rx_msb_was
+    input  wire [31:0]  rx_next,        // time of the sample that would follow the last one
+    input  wire         rx_moves,       // `get` sets T: recv with bit stuffing or clock recovery
+    input  wire [4:0]   rx_got,
+    input  wire         rx_msb_was,
     output reg  [3:0]   set_timed,      // pulses: these settings were written
     output reg  [3:0]   set_stuff,
-    output wire [127:0] cursor,         // T of every thread
-    input  wire [3:0]   edge_v,
-    input  wire [3:0]   edge_level,
-    input  wire [127:0] edge_time,
+    output wire [31:0]  cursor,         // T
+    input  wire         edge_v,
+    input  wire         edge_level,
+    input  wire [31:0]  edge_time,
     output wire         edge_pop,
     input  wire [7:0]   pins,           // levels at clock now - SEEN
     // settings used elsewhere
@@ -59,7 +62,7 @@ module vn_core #(parameter integer LEAD = 10) (
     output wire [31:0]  s_data,
     output wire [23:0]  s_clock,
     output wire [27:0]  s_timed,
-    output wire [19:0]  s_code,
+    output wire [11:0]  s_code,
     output wire [79:0]  s_high0,
     output wire [79:0]  s_high1,
     output wire [19:0]  s_stuff,
@@ -72,7 +75,7 @@ module vn_core #(parameter integer LEAD = 10) (
     output wire [31:0]  push_data,
     input  wire         push_full,
     input  wire [3:0]   mail_v,
-    input  wire [127:0] mail_data,
+    input  wire [31:0]  mail_data,
     output wire         mail_take
 );
   localparam [4:0] HALT = 0, ALU = 1, ALUI = 2, LI = 3, LIH = 4, BR = 5, JAL = 6, JR = 7, LD = 8, ST = 9,
@@ -81,7 +84,7 @@ module vn_core #(parameter integer LEAD = 10) (
   localparam [23:0] SEEN = 24'd5;
 
   // ---- state per thread
-  reg [9:0]  pc     [0:3];
+  reg [8:0]  pc     [0:3];
   reg [31:0] t_cur  [0:3];
   reg [3:0]  past;
   reg [3:0]  event_f;
@@ -93,13 +96,13 @@ module vn_core #(parameter integer LEAD = 10) (
   reg [7:0]  c_data   [0:3];
   reg [5:0]  c_clock  [0:3];
   reg [6:0]  c_timed  [0:3];
-  reg [4:0]  c_code   [0:3];
+  reg [2:0]  c_code   [0:3];
   reg [19:0] c_high0  [0:3];
   reg [19:0] c_high1  [0:3];
   reg [4:0]  c_stuff  [0:3];
-  reg [31:0] c_poly   [0:3];
+  reg [31:0] c_poly   [0:3];          // CRC and polynomial are kept at the top of their words
   reg [31:0] c_crc    [0:3];
-  reg [7:0]  c_crclen [0:3];
+  reg [1:0]  c_feed   [0:3];
   reg [2:0]  c_follow [0:3];
 
   // ---- fetch, latch, read
@@ -126,27 +129,14 @@ module vn_core #(parameter integer LEAD = 10) (
   wire [31:0] now32 = {now, 8'd0};
   assign ex_thread = t;
 
-  function is_before(input [31:0] a, input [31:0] b);
-    /* verilator lint_off UNUSEDSIGNAL */ reg [31:0] d; /* verilator lint_on UNUSEDSIGNAL */
-    begin d = a - b; is_before = d[31]; end
-  endfunction
-
-  // arithmetic and conditions
-  wire [31:0] y  = (op == ALUI) ? simm : x_b;
-  wire [2:0]  fn = (op == ALUI) ? rb : imm[2:0];
-  reg  [31:0] alu;
-  always @* case (fn)
-    3'd0: alu = x_a + y;
-    3'd1: alu = x_a - y;
-    3'd2: alu = x_a & y;
-    3'd3: alu = x_a | y;
-    3'd4: alu = x_a ^ y;
-    3'd5: alu = x_a << y[4:0];
-    3'd6: alu = x_a >> y[4:0];
-    default: alu = $signed(x_a) >>> y[4:0];
-  endcase
-  wire [31:0] z  = imm[10] ? {{22{rb[2]}}, rb, imm[17:11]} : x_b;
-  wire        eq = x_a == z, ltu = x_a < z, lt = (x_a[31] ^ z[31]) ? x_a[31] : ltu;
+  // arithmetic and conditions: one adder and one shifter
+  wire        is_alu = (op == ALU) || (op == ALUI), is_br = (op == BR), is_get = (op == GET);
+  wire [2:0]  fn  = !is_alu ? 3'd0 : (op == ALUI) ? rb : imm[2:0];
+  wire [31:0] y   = (op == ALU || (is_br && !imm[10])) ? x_b : is_br ? {{22{rb[2]}}, rb, imm[17:11]} : simm;
+  wire        neg = is_br || (fn == 3'd1);
+  wire [32:0] sum = {1'b0, x_a} + {1'b0, neg ? ~y : y} + {32'd0, neg};
+  wire [31:0] differ = x_a ^ y;
+  wire        eq = differ == 32'd0, ltu = !sum[32], lt = differ[31] ? x_a[31] : ltu;
   reg         taken;
   always @* case (rd)
     3'd0: taken = eq;
@@ -158,29 +148,61 @@ module vn_core #(parameter integer LEAD = 10) (
     default: taken = 1'b0;
   endcase
 
-  // time
-  wire [31:0] lead    = now32 + {14'd0, imm};
-  wire        is_past = past[t] || !is_before(now32, T);
-  wire [31:0] limit   = T + x_a;
-  wire [31:0] e_time  = edge_time[32*t+:32];
-  wire        e_in    = edge_v[t] && is_before(e_time, limit);
-  wire        e_hit   = e_in && (edge_level[t] ? imm[10] : imm[11]);
-  wire        e_none  = !e_in && !is_before({now - SEEN, 8'd0}, limit);
+  // The shifter only shifts right; a shift to the left goes through it backwards. `get` uses it to bring a word
+  // received least significant bit first down from the top.
+  function [31:0] reversed(input [31:0] v);
+    integer k;
+    begin for (k = 0; k < 32; k = k + 1) reversed[k] = v[31 - k]; end
+  endfunction
+  wire        left   = fn == 3'd5;
+  wire [31:0] sh_in  = is_get ? rx_data : left ? reversed(x_a) : x_a;
+  wire [4:0]  sh_by  = !is_get ? y[4:0] : rx_msb_was ? 5'd0 : 5'd0 - rx_got;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire signed [32:0] sh_wide = $signed({(fn == 3'd7) & x_a[31], sh_in}) >>> sh_by;
+  /* verilator lint_on UNUSEDSIGNAL */
+  wire [31:0] shifted = left ? reversed(sh_wide[31:0]) : sh_wide[31:0];
+  reg  [31:0] alu;
+  always @* case (fn)
+    3'd2:    alu = x_a & y;
+    3'd3:    alu = x_a | y;
+    3'd4:    alu = differ;
+    3'd5, 3'd6, 3'd7: alu = shifted;
+    default: alu = sum[31:0];
+  endcase
+
+  // time: how far T lies ahead of the present, and T moved on by what the instruction asks for
+  wire [31:0] ahead   = {T[31:8] - now, T[7:0]};
+  wire        is_past = past[t] || ahead[31] || (ahead == 32'd0);
+  wire        behind_lead = ahead[31] || (ahead[30:18] == 13'd0 && ahead[17:0] < imm);
+  wire        bits    = (op == SEND) || (op == BOTH) || (op == RECV);
+  wire [23:0] period  = c_period[t];
+  wire [31:0] by      = bits ? {8'd0, period} : (op == ADV) ? {5'd0, x_ir[26:0]} : (op == WAIT) ? simm : x_a;
+  wire [31:0] moved   = T + by;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [31:0] since   = {now - ((op == EDGE) ? SEEN : 24'd0), 8'd0} - moved;
+  wire [31:0] e_diff  = edge_time - T, e_left = edge_time - moved;
+  /* verilator lint_on UNUSEDSIGNAL */
+  wire        reached = !since[31];
+  // An edge more than a clock before T is dropped, one in every slot, and `edge` does not decide while there is one.
+  wire        stale   = edge_v && e_diff[31] && !(&e_diff[30:8]);
+  wire        e_in    = edge_v && !stale && e_left[31];
+  wire        e_hit   = e_in && (edge_level ? imm[10] : imm[11]);
+  wire        e_none  = !stale && !e_in && reached;
 
   // bit engine, one bit per slot
-  wire [23:0] period = c_period[t];
   /* verilator lint_off UNUSEDSIGNAL */  // bit 3 is spare
   wire [7:0]  data   = c_data[t];
   /* verilator lint_on UNUSEDSIGNAL */
   wire [5:0]  sck    = c_clock[t];
-  wire [2:0]  code   = c_code[t][2:0];
+  wire [2:0]  code   = c_code[t];
   wire [4:0]  stuff  = c_stuff[t];
   wire [5:0]  count  = imm[5:0], n = step[t];
-  wire        tx = (op == SEND) || (op == BOTH), rx = (op == RECV) || (op == BOTH), bits = tx || rx;
+  wire        msb    = imm[6];
+  wire        tx = (op == SEND) || (op == BOTH), rx = (op == RECV) || (op == BOTH);
   wire        owed  = tx && (stuff[3:0] != 4'd0) && (run[t] >= stuff[3:0]);
   wire        over  = n == count;                            // only a stuffed bit or the clock's return is left
   wire        park  = over && !owed;
-  wire [4:0]  index = c_code[t][4] ? count[4:0] - 5'd1 - n[4:0] : n[4:0];
+  wire [4:0]  index = msb ? count[4:0] - 5'd1 - n[4:0] : n[4:0];
   wire        b     = owed ? (stuff[4] & ~last[t]) : x_a[index];
   wire [3:0]  run_n = stuff[4] ? ((b == last[t]) ? run[t] + 4'd1 : 4'd1) : (b ? run[t] + 4'd1 : 4'd0);
   wire        owes  = tx && (stuff[3:0] != 4'd0) && (run_n >= stuff[3:0]);
@@ -200,9 +222,9 @@ module vn_core #(parameter integer LEAD = 10) (
 
   // pin actions
   wire        is_pin = (op == PIN) || (op == PINR);
-  wire [31:0] soonest = {now + LEAD[23:0], 8'd0};
-  assign act_late  = act_v && is_before(T, soonest);
-  assign act_time  = act_late ? soonest : T;
+  wire [23:0] soonest = now + LEAD[23:0];
+  assign act_late  = act_v && (ahead[31] || ahead[30:8] < LEAD[22:0]);
+  assign act_time  = act_late ? {soonest, 8'd0} : T;
   assign act_v     = on && !act_full[t] && (is_pin || (tx && bit_ok));
   assign act_mask  = is_pin ? imm[15:8] : park ? m_sck : m_data | m_not | m_sck;
   assign act_value = (op == PIN) ? imm[7:0] : (op == PINR) ? x_a[7:0] : park ? (sck[4] ? m_sck : 8'd0)
@@ -214,6 +236,7 @@ module vn_core #(parameter integer LEAD = 10) (
   assign rx_time   = T + mid;
   assign rx_count  = count;
   assign rx_only   = op == RECV;
+  assign rx_msb    = msb;
 
   wire is_set   = (op == CFG) || (op == CFGI);
   wire [4:0]  c_i = (op == CFG) ? imm[4:0] : x_ir[26:22];
@@ -221,16 +244,16 @@ module vn_core #(parameter integer LEAD = 10) (
   // settings that waiting actions and samples still use
   wire set_wait = ((c_i <= 5'd2) || (c_i >= 5'd4 && c_i <= 5'd7)) && !(act_empty[t] && !rx_busy[t])
                || (c_i == 5'd3 || c_i >= 5'd8) && rx_busy[t];
-  wire [31:0] in_at = {now - SEEN, 8'd0};
-  wire in_ready = !is_before(in_at, T);
+
+  wire [23:0] age = 24'd0 - SEEN - ahead[31:8] - {23'd0, |ahead[7:0]};    // clocks since `in`'s moment was seen
 
   // does the instruction finish in this slot?
   reg ok;
   always @* case (op)
-    WAIT:             ok = !is_before(now32, T + simm);
+    WAIT:             ok = reached;
     PIN, PINR:        ok = !act_full[t];
     EDGE:             ok = e_hit || e_none;
-    IN:               ok = in_ready;
+    IN:               ok = !age[23];
     CFG, CFGI:        ok = !set_wait;
     SEND, RECV, BOTH: ok = bit_ok && bit_end;
     GET:              ok = !rx_busy[t];
@@ -241,8 +264,8 @@ module vn_core #(parameter integer LEAD = 10) (
   endcase
   wire go = on && ok;
 
-  wire [9:0] pc1 = pc[t] + 10'd1;
-  wire [9:0] pc_n = (op == BR && taken) || op == JAL || (op == EDGE && !e_hit) ? imm[9:0] : (op == JR) ? x_a[9:0] : pc1;
+  wire [8:0] pc1 = pc[t] + 9'd1;
+  wire [8:0] pc_n = (op == BR && taken) || op == JAL || (op == EDGE && !e_hit) ? imm[8:0] : (op == JR) ? x_a[8:0] : pc1;
 
   // T moves
   reg         t_we;
@@ -250,13 +273,12 @@ module vn_core #(parameter integer LEAD = 10) (
   always @* begin
     t_we = go;
     case (op)
-      ADV:     t_n = T + {5'd0, x_ir[26:0]};
-      ADVR:    t_n = limit;
-      SYNC:    begin t_n = lead; t_we = go && (is_past || is_before(T, lead)); end
+      ADV, ADVR: t_n = moved;
+      SYNC:    begin t_n = now32 + {14'd0, imm}; t_we = go && (is_past || behind_lead); end
       TIME:    begin t_n = x_a; t_we = go && (imm[1:0] == 2'd2); end
-      EDGE:    begin t_n = e_time; t_we = go && e_hit; end
-      SEND, RECV, BOTH: begin t_n = T + {8'd0, period}; t_we = on && bit_ok && !park; end
-      GET:     begin t_n = rx_after[32*t+:32]; t_we = go && rx_moves[t]; end
+      EDGE:    begin t_n = edge_time; t_we = go && e_hit; end
+      SEND, RECV, BOTH: begin t_n = moved; t_we = on && bit_ok && !park; end
+      GET:     begin t_n = rx_next - mid; t_we = go && rx_moves; end      // start of the bit after the last one
       default: begin t_n = T; t_we = 1'b0; end
     endcase
   end
@@ -270,38 +292,35 @@ module vn_core #(parameter integer LEAD = 10) (
       ALU, ALUI: w_d = alu;
       LI:        w_d = {{8{x_ir[23]}}, x_ir[23:0]};
       LIH:       w_d = {x_ir[7:0], x_a[23:0]};     // the assembler names rd as ra too
-      JAL:       w_d = {22'd0, pc1};
+      JAL:       w_d = {23'd0, pc1};
       TIME:      begin w_d = (imm[1:0] == 2'd0) ? T : now32; w_en = go && (imm[1:0] != 2'd2); end
-      EDGE:      begin w_d = e_time; w_en = go && e_hit; end
+      EDGE:      begin w_d = edge_time; w_en = go && e_hit; end
       IN:        w_d = {24'd0, in_level};
-      GET:       w_d = rx_data[32*t+:32];
-      POP:       w_d = mail_data[32*t+:32];
+      GET:       w_d = shifted;
+      POP:       w_d = mail_data;
       default:   begin w_d = alu; w_en = 1'b0; end
     endcase
   end
 
   // `in` waits for its moment; the level is taken from a short history because slots are four clocks apart
   reg  [31:0] hist;                              // pins at now - SEEN - 1 .. - 4
-  wire [23:0] age = now - SEEN - T[31:8] - {23'd0, |T[7:0]};
   wire [7:0]  in_level = (age == 24'd0) ? pins : (age == 24'd1) ? hist[7:0] : (age == 24'd2) ? hist[15:8]
                        : (age == 24'd3) ? hist[23:16] : hist[31:24];
   always @(posedge clk) hist <= {hist[23:0], pins};
 
   // data memory; the word read arrives a clock later, while another thread executes
-  /* verilator lint_off UNUSEDSIGNAL */
-  wire [31:0] ea = x_a + simm;
-  /* verilator lint_on UNUSEDSIGNAL */
-  assign dmem_en    = go && (op == LD || op == ST) && !(op == LD && ea[8]);
+  assign dmem_en    = go && (op == LD || op == ST) && !(op == LD && sum[8]);
   assign dmem_we    = op == ST;
-  assign dmem_addr  = ea[7:0];
+  assign dmem_addr  = sum[7:0];
   assign dmem_wdata = x_b;
   reg        ld_v, ld_crc;
   reg [4:0]  ld_r;
   always @(posedge clk or negedge rst_n)
     if (!rst_n) {ld_v, ld_crc, ld_r} <= 7'd0;
-    else        {ld_v, ld_crc, ld_r} <= {go && op == LD, ea[8], t, rd};
+    else        {ld_v, ld_crc, ld_r} <= {go && op == LD, sum[8], t, rd};
 
-  assign edge_pop  = on && (op == EDGE) && e_in;          // used, or of the wrong kind
+  assign edge_pop  = on && (stale || (op == EDGE && e_in));    // too old, used, or of the wrong kind
+  assign cursor    = T;
   assign push_v    = go && (op == PUSH);
   assign push_data = x_a;
   assign mail_take = go && (op == POP);
@@ -312,27 +331,19 @@ module vn_core #(parameter integer LEAD = 10) (
     if (ld_v) regs[ld_r] <= ld_crc ? c_crc[ld_r[4:3]] : dmem_rdata;
   end
 
-  // CRC, most significant bit first; one bit from the sender or the receiver
-  /* verilator lint_off BLKSEQ */
-  function [31:0] crc_next(input [31:0] c, input [31:0] poly, input [5:0] width, input d);
-    /* verilator lint_off UNUSEDSIGNAL */ reg [31:0] top; /* verilator lint_on UNUSEDSIGNAL */
-    begin
-      top = c >> (width - 6'd1);
-      crc_next = ({c[30:0], 1'b0} ^ ((top[0] ^ d) ? poly : 32'd0)) & ~(32'hffffffff << width);
-      if (width[5]) crc_next = {c[30:0], 1'b0} ^ ((c[31] ^ d) ? poly : 32'd0);
-    end
+  function [31:0] crc_next(input [31:0] c, input [31:0] poly, input d);
+    crc_next = {c[30:0], 1'b0} ^ ((c[31] ^ d) ? poly : 32'd0);
   endfunction
-  /* verilator lint_on BLKSEQ */
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       set_timed <= 4'd0; set_stuff <= 4'd0; fetched <= 4'd0;
       running <= 4'd0; fault <= 4'd0; past <= 4'hf; event_f <= 4'd0; last <= 4'hf; level <= 4'hf;
       for (i = 0; i < 4; i = i + 1) begin
-        pc[i] <= 10'd0; t_cur[i] <= 32'd0; step[i] <= 6'd0; run[i] <= 4'd0;
-        c_period[i] <= 24'd0; c_data[i] <= 8'd0; c_clock[i] <= 6'd0; c_timed[i] <= 7'd0; c_code[i] <= 5'd0;
+        pc[i] <= 9'd0; t_cur[i] <= 32'd0; step[i] <= 6'd0; run[i] <= 4'd0;
+        c_period[i] <= 24'd0; c_data[i] <= 8'd0; c_clock[i] <= 6'd0; c_timed[i] <= 7'd0; c_code[i] <= 3'd0;
         c_high0[i] <= 20'd0; c_high1[i] <= 20'd0; c_stuff[i] <= 5'd0; c_poly[i] <= 32'd0; c_crc[i] <= 32'd0;
-        c_crclen[i] <= 8'd0; c_follow[i] <= 3'd0;
+        c_feed[i] <= 2'd0; c_follow[i] <= 3'd0;
       end
     end else begin
       set_timed <= {3'd0, go && is_set && c_i == 5'd3} << t;
@@ -352,12 +363,12 @@ module vn_core #(parameter integer LEAD = 10) (
             5'd1:  c_data[t]   <= c_v[7:0];
             5'd2:  c_clock[t]  <= c_v[5:0];
             5'd3:  c_timed[t]  <= c_v[6:0];
-            5'd4:  c_code[t]   <= c_v[4:0];
+            5'd4:  c_code[t]   <= c_v[2:0];
             5'd5:  c_high0[t]  <= c_v[19:0];
             5'd6:  c_high1[t]  <= c_v[19:0];
             5'd7:  begin c_stuff[t] <= c_v[4:0]; run[t] <= 4'd0; end
             5'd8:  c_poly[t]   <= c_v;
-            5'd10: c_crclen[t] <= c_v[7:0];
+            5'd10: c_feed[t]   <= c_v[1:0];
             5'd11: c_follow[t] <= c_v[2:0];
             default: ;
           endcase
@@ -368,14 +379,12 @@ module vn_core #(parameter integer LEAD = 10) (
         end
       end
       for (i = 0; i < 4; i = i + 1) begin
-        if (on && tx && bit_ok && !owed && !over && t == i[1:0] && c_crclen[i][7:6] == 2'd1)
-          c_crc[i] <= crc_next(c_crc[i], c_poly[i], c_crclen[i][5:0], b);
-        else if (crc_rx_v[i] && c_crclen[i][7:6] == 2'd2)
-          c_crc[i] <= crc_next(c_crc[i], c_poly[i], c_crclen[i][5:0], crc_rx_bit[i]);
         if (go && is_set && c_i == 5'd9 && t == i[1:0]) c_crc[i] <= c_v;
+        else if (c_feed[i][1] ? crc_rx_v[i] : c_feed[i][0] && on && tx && bit_ok && !owed && !over && t == i[1:0])
+          c_crc[i] <= crc_next(c_crc[i], c_poly[i], c_feed[i][1] ? crc_rx_bit[i] : b);
         if (go && op == SIGNAL && imm[i]) event_f[i] <= 1'b1;
         if (start[i]) begin
-          running[i] <= 1'b1; fetched[i] <= 1'b0; pc[i] <= entry[10*i+:10]; past[i] <= 1'b1; fault[i] <= 1'b0; step[i] <= 6'd0;
+          running[i] <= 1'b1; fetched[i] <= 1'b0; pc[i] <= entry[9*i+:9]; past[i] <= 1'b1; fault[i] <= 1'b0; step[i] <= 6'd0;
           event_f[i] <= 1'b0; run[i] <= 4'd0; last[i] <= 1'b1; level[i] <= 1'b1;
         end
         if (stop[i]) running[i] <= 1'b0;
@@ -385,12 +394,11 @@ module vn_core #(parameter integer LEAD = 10) (
 
   genvar g;
   generate for (g = 0; g < 4; g = g + 1) begin : g_out
-    assign cursor[32*g+:32]   = t_cur[g];
     assign s_period[24*g+:24] = c_period[g];
     assign s_data[8*g+:8]     = c_data[g];
     assign s_clock[6*g+:6]    = c_clock[g];
     assign s_timed[7*g+:7]    = c_timed[g];
-    assign s_code[5*g+:5]     = c_code[g];
+    assign s_code[3*g+:3]     = c_code[g];
     assign s_high0[20*g+:20]  = c_high0[g];
     assign s_high1[20*g+:20]  = c_high1[g];
     assign s_stuff[5*g+:5]    = c_stuff[g];

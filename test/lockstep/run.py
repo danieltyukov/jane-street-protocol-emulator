@@ -51,17 +51,17 @@ def thread_source(rng, tid, length):
         yield f"cfg period, {period}"
         yield f"cfg data, {two if not clock else pins[0]}"
         yield f"cfg clock, {clock}"
-        yield f"cfg code, {code | rng.randrange(2) << 4}"
+        yield f"cfg code, {code}"
         yield f"cfg high0, {rng.randrange(600, max(601, period // 2))}"
         yield f"cfg high1, {rng.randrange(600, max(601, period - 520))}"
         yield f"cfg stuff, {stuff}"
         yield f"cfg timed, {timer | 8 | (timer if same else rng.randrange(8)) << 4}"
         yield f"cfg follow, {rng.choice([0, 0, 1, 2, 3])}"
         width = rng.choice([5, 8, 15, 16, 32])
-        yield f"liw r0, {rng.getrandbits(width) | 1}"
+        yield f"liw r0, top({rng.getrandbits(width) | 1}, {width})"
         yield "cfg poly, r0"
-        yield f"cfg crc, {rng.getrandbits(min(width, 22))}"
-        yield f"cfg crclen, {width | rng.randrange(4) << 6}"
+        yield f"cfg crc, {rng.choice(['r0', '0'])}"
+        yield f"cfg feed, {rng.randrange(3)}"
         yield f"sync {rng.randrange(20, 80)}clk"
     L += list(setup())
     while len(L) < length:
@@ -83,9 +83,9 @@ def thread_source(rng, tid, length):
         elif k < 0.58:
             L.append(rng.choice([f"sync {rng.randrange(4, 60)}clk", f"wait {rng.randrange(-4000, 500)}", f"now {reg()}", f"gett {reg()}"]))
         elif k < 0.70:
-            L.append(f"{rng.choice(['send', 'both'])} {reg()}, {rng.randrange(1, 33)}")
+            L.append(f"{rng.choice(['send', 'both', 'sendm', 'bothm'])} {reg()}, {rng.randrange(1, 33)}")
         elif k < 0.76:
-            L.append(f"recv {rng.randrange(1, 33)}")
+            L.append(f"{rng.choice(['recv', 'recvm'])} {rng.randrange(1, 33)}")
         elif k < 0.82:
             L.append(f"get {reg()}")
         elif k < 0.90:
@@ -120,18 +120,18 @@ def stimulus(rng, cycles):
 def compare(seed, cycles, exe, keep, detailed=None):
     rng = random.Random(seed)
     who = rng.choice([1, 15, 15, rng.randrange(1, 16)])
-    src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 120))) for t in range(4) if who >> t & 1)
+    src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 90))) for t in range(4) if who >> t & 1)
     prog = assemble(src)
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(keep or tmp)
         d.mkdir(exist_ok=True)
         (d / "prog.s").write_text(src)
-        words = prog.words + [0] * (1024 - len(prog.words))
+        words = prog.words + [0] * (isa.IMEM_WORDS - len(prog.words))
         (d / "prog.hex").write_text("\n".join(f"{w:08x}" for w in words))
         data = [rng.getrandbits(32) for _ in range(256)]
         (d / "data.hex").write_text("\n".join(f"{w:08x}" for w in data))
         (d / "stim.txt").write_text("".join(f"{t} {p} {v}\n" for t, p, v in stimulus(rng, cycles)))
-        entry = sum(pc << 10 * t for t, pc in prog.entry.items())
+        entry = sum(pc << 9 * t for t, pc in prog.entry.items())
         for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
             if sim:
                 r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",

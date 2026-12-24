@@ -55,7 +55,7 @@ module vn_taps #(parameter integer PS = 220, parameter integer WIDE = 0) (input 
     end
     for (i = 0; i < 64; i = i + 1) begin : g_tap
 `ifdef VN_CMOS5L
-      if (i % 2) begin : g_odd (* keep *) sg13cmos5l_inv_1 u_inv (.A(t[i]), .Y(tap[i])); end
+      if (i % 2 != 0) begin : g_odd (* keep *) sg13cmos5l_inv_1 u_inv (.A(t[i]), .Y(tap[i])); end
       else       begin : g_even (* keep *) sg13cmos5l_buf_1 u_buf (.A(t[i]), .X(tap[i])); end
 `else
       assign tap[i] = t[i] ^ ((i % 2) != 0);

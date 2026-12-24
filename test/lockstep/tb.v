@@ -18,7 +18,7 @@ module tb;
   reg [8*200-1:0] prog, stim, trace, data;
   integer f, s, i, cycles, got, w_pin, w_val, n;
   real    w_at;
-  reg [39:0] entry;
+  reg [35:0] entry;
   reg [3:0]  who;
   function [31:0] units(input real t); units = $rtoi((t - zero) / TCK * 256.0 + 0.5); endfunction
 

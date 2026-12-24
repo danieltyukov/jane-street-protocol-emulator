@@ -3,7 +3,7 @@
 //
 // A frame is 16 bits of header {write, 3'b0, address[11:0]}, then 32-bit words. A read has 8 idle bits between
 // header and data. In the memories the address counts up with every word; at a register it stays.
-//   0x000 - 0x3ff program memory (reachable while at least one thread is stopped)
+//   0x000 - 0x1ff program memory (reachable while at least one thread is stopped)
 //   0x400 - 0x4ff data memory
 //   0x800 - 0x81f registers, see docs/info.md
 `default_nettype none
