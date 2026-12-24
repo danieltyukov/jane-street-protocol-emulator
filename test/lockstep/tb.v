@@ -30,6 +30,7 @@ module tb;
     $readmemh(data, dut.u_dmem.mem);
     f = $fopen(trace, "w");
     #40 @(negedge clk) rst_n = 1;
+    wait (dut.rst);
     @(posedge clk) zero = $realtime - TCK;         // now became 1
     #1 dut.entry = entry; dut.mode = 16'h5555;
     while (dut.now != 24'd20) @(posedge clk) #1;

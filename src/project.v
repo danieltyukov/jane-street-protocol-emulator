@@ -20,8 +20,13 @@ module tt_um_danieltyukov_protocol_emulator (
   localparam integer STEP_OUT = 220, STEP_IN = 436;    // ps, used by the simulation model of the delay steps
   genvar g;
 
+  // Reset starts at once and ends in step with the clock.
+  reg [1:0] awake;
+  wire      rst = awake[1];
+  always @(posedge clk or negedge rst_n) if (!rst_n) awake <= 2'd0; else awake <= {awake[0], 1'b1};
+
   reg [23:0] now;
-  always @(posedge clk or negedge rst_n) if (!rst_n) now <= 24'd0; else now <= now + 24'd1;
+  always @(posedge clk or negedge rst) if (!rst) now <= 24'd0; else now <= now + 24'd1;
 
   // ---- memories, shared with the host
   wire        h_req, h_we, h_gnt, reg_we, reg_read, imem_busy, d_en, d_we;
@@ -35,12 +40,12 @@ module tt_um_danieltyukov_protocol_emulator (
   reg  [1:0]  h_rd;
   assign h_gnt = h_imem || h_dmem;
   assign reg_wdata = h_wdata;
-  always @(posedge clk or negedge rst_n) if (!rst_n) h_rd <= 2'd0; else h_rd <= {h_dmem && !h_we, h_imem && !h_we};
+  always @(posedge clk or negedge rst) if (!rst) h_rd <= 2'd0; else h_rd <= {h_dmem && !h_we, h_imem && !h_we};
   vn_imem u_imem (.clk(clk), .en(imem_busy || h_imem), .we(h_imem && h_we), .addr(imem_busy ? i_addr : h_addr[8:0]),
                   .din(h_wdata), .dout(imem_q));
   vn_dmem u_dmem (.clk(clk), .en(d_en || h_dmem), .we(d_en ? d_we : h_we && h_dmem), .addr(d_en ? d_addr : h_addr[7:0]),
                   .din(d_en ? d_wdata : h_wdata), .dout(dmem_q));
-  vn_host u_host (.clk(clk), .rst_n(rst_n), .sck(ui_in[0]), .mosi(ui_in[1]), .cs_n(ui_in[2]), .miso(uo_out[0]),
+  vn_host u_host (.clk(clk), .rst_n(rst), .sck(ui_in[0]), .mosi(ui_in[1]), .cs_n(ui_in[2]), .miso(uo_out[0]),
                   .mem_req(h_req), .mem_we(h_we), .mem_addr(h_addr), .wdata(h_wdata), .mem_gnt(h_gnt),
                   .mem_rvalid(|h_rd), .mem_rdata(h_rd[1] ? dmem_q : imem_q),
                   .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read),
@@ -83,10 +88,10 @@ module tt_um_danieltyukov_protocol_emulator (
 
   // ---- pins as they were, in step with the edge timers
   reg [47:0] seen;                     // newest in the low byte
-  always @(posedge clk or negedge rst_n) if (!rst_n) seen <= 48'hffffffffffff; else seen <= {seen[39:0], uio_in};
+  always @(posedge clk or negedge rst) if (!rst) seen <= 48'hffffffffffff; else seen <= {seen[39:0], uio_in};
   wire [7:0] pins4 = seen[39:32], pins5 = seen[47:40];
 
-  vn_core u_core (.clk(clk), .rst_n(rst_n), .now(now), .imem_addr(i_addr), .imem_busy(imem_busy), .imem_word(imem_q),
+  vn_core u_core (.clk(clk), .rst_n(rst), .now(now), .imem_addr(i_addr), .imem_busy(imem_busy), .imem_word(imem_q),
       .dmem_en(d_en), .dmem_we(d_we), .dmem_addr(d_addr), .dmem_wdata(d_wdata), .dmem_rdata(dmem_q),
       .start(start), .stop(stop), .entry(entry), .running(running), .fault(fault),
       .ex_thread(x_t), .act_v(act_v), .act_time(act_time), .act_mask(act_mask), .act_value(act_value), .act_two(act_two),
@@ -99,16 +104,16 @@ module tt_um_danieltyukov_protocol_emulator (
       .s_high1(s_high1), .s_stuff(s_stuff), .s_follow(s_follow), .crc_rx_v(crc_v), .crc_rx_bit(crc_bit),
       .push_v(push_v), .push_data(push_data), .push_full(out_n[2]), .mail_v(mail_v), .mail_data(mail), .mail_take(mail_take));
 
-  vn_pins #(.PS(STEP_OUT)) u_pins (.clk(clk), .rst_n(rst_n), .now(now), .clear(start), .thread(x_t), .act_v(act_v),
+  vn_pins #(.PS(STEP_OUT)) u_pins (.clk(clk), .rst_n(rst), .now(now), .clear(start), .thread(x_t), .act_v(act_v),
       .act_time(act_time), .act_mask(act_mask), .act_value(act_value), .act_two(act_two), .act_bit(act_bit),
       .full(act_full), .empty(act_empty), .s_period(s_period), .s_data(s_data), .s_clock(s_clock), .s_code(s_code),
       .s_high0(s_high0), .s_high1(s_high1), .skew(skew), .half_steps(half_steps), .y(y), .slip(slip_now), .close(close_now));
 
   generate for (g = 0; g < 4; g = g + 1) begin : g_rx
     wire d = loop[3] ? y[loop[2:0]] : uio_in[s_timed[7*g+:3]];
-    vn_timer #(.PS(STEP_IN)) u_timer (.clk(clk), .rst_n(rst_n), .d(d), .step_len(step_len), .edge_v(tm_edge[g]),
+    vn_timer #(.PS(STEP_IN)) u_timer (.clk(clk), .rst_n(rst), .d(d), .step_len(step_len), .edge_v(tm_edge[g]),
         .edge_val(tm_level[g]), .ago(tm_ago[8*g+:8]), .blur(tm_blur[g]));
-    vn_rx u_rx (.clk(clk), .rst_n(rst_n), .clear(start[g]), .now(now), .tm_edge(tm_edge[g]), .tm_level(tm_level[g]),
+    vn_rx u_rx (.clk(clk), .rst_n(rst), .clear(start[g]), .now(now), .tm_edge(tm_edge[g]), .tm_level(tm_level[g]),
         .tm_ago(tm_ago[8*g+:8]), .pins(pins4), .enable(running[g]), .flush(set_timed[g]),
         .quiet(quiet[g]),
         .edge_pop(edge_pop && x_t == g[1:0]), .edge_v(edge_v[g]), .edge_level(edge_level[g]), .edge_time(edge_time[32*g+:32]),
@@ -122,14 +127,14 @@ module tt_um_danieltyukov_protocol_emulator (
   wire out_pop = reg_read && reg_addr == 5'h04 && out_n != 3'd0;
   wire [2:0] out_left = out_n - {2'd0, out_pop};
   integer i;
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) for (i = 0; i < 4; i = i + 1) out_q[i] <= 34'd0;
+  always @(posedge clk or negedge rst)
+    if (!rst) for (i = 0; i < 4; i = i + 1) out_q[i] <= 34'd0;
     else for (i = 0; i < 4; i = i + 1)
       if (push_v && out_left == i[2:0]) out_q[i] <= {x_t, push_data};
       else if (out_pop && i < 3)        out_q[i] <= out_q[i < 3 ? i + 1 : 3];
 
-  always @(posedge clk or negedge rst_n)
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst)
+    if (!rst) begin
       entry <= 36'd0; start <= 4'd0; stop <= 4'd0; late <= 4'd0; blur <= 4'd0; lost <= 4'd0; close <= 8'd0; mail_v <= 4'd0;
       mail <= 32'd0; late_time <= 32'd0; late_who <= 2'd0; mode <= 16'd0; skew <= 88'd0; out_n <= 3'd0;
       half_steps <= 8'd152; step_len <= 10'd429;        // the typical corner at 60 MHz, until calibrated
