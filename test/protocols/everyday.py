@@ -107,4 +107,68 @@ async def pwm(bench):
     return w
 
 
-CASES = {"apa102": apa102, "pwm": pwm}
+# -- Manchester code: section 3.6.5 of the RP2040 data sheet (a 1 is low, then high) and https://en.wikipedia.org/wiki/Manchester_code
+#    (convention of IEEE 802.3). The words sent are those of the example there, 0, 0x0ff0a55a and 0x12345678.
+
+def bits_of(word, n=32):
+    return [word >> i & 1 for i in range(n)]
+
+
+def word_of(bits):
+    return sum(b << i for i, b in enumerate(bits))
+
+
+def manchester_read(w, pin, bit, start=0.0):
+    """Reads frames of any length from a line that rests low. Every edge has to be in the middle or at the end of a bit, and every
+    bit needs the one in its middle."""
+    edges, slack, frames = [(t / w.units(1), v) for t, v in w.wave[pin][1:]], 2 * w.grid + 0.1e-9, []
+    edges = [e for e in edges if e[0] > start]
+    while edges and not edges[0][1]:
+        edges.pop(0)
+    while edges:
+        begin, bits = edges[0][0], []
+        at = {}
+        for t, v in edges:
+            k = round((t - begin) / bit * 2)
+            if at and k > max(at) + 2:
+                break
+            assert abs(t - begin - k * bit / 2) < slack, f"edge {(t - begin) * 1e9:.2f} ns into the frame"
+            at[k] = v
+        edges = edges[len(at):]
+        while 2 * len(bits) + 1 in at:
+            bits.append(at[2 * len(bits) + 1])
+        assert max(at) in (2 * len(bits) - 1, 2 * len(bits)) and not at[max(at)], "a bit without an edge in its middle"
+        frames.append(bits)
+    return frames
+
+
+def manchester_send(w, pin, bits, t, bit, idle=0):
+    """Drives the line from time t on, in seconds, and returns the time of the end."""
+    for b in bits:
+        w.drive(pin, 1 - b, w.units(t))
+        w.drive(pin, b, w.units(t + bit / 2))
+        t += bit
+    w.drive(pin, idle, w.units(t))
+    return t
+
+
+async def manchester(bench):
+    w = await bench.open(program("manchester"), low=[2])
+    words, start, bit = [0, 0x0FF0A55A, 0x12345678, 0xFFFFFFFF, 0x55555555], [0] * 4, 100e-9
+    w.send(words)
+    t, heard = w.now / w.units(1) + 3e-6, []
+    for rate in (1.0, 1.02, 0.98):                                  # the senders at the other end, while this one sends
+        for word in words + [0xAAAAAAAA, 0x80000001]:
+            t = manchester_send(w, 2, start + bits_of(word), t, bit / rate) + 1e-6 + w.latency
+            heard.append(word)
+    await w.play(t - w.now / w.units(1) + 20e-6 + 6 * w.latency, until=lambda: len(w.words[1]) == len(heard) and w.now / w.units(1) > t)
+    assert w.words[1] == heard, [hex(x) for x in w.words[1]]
+    assert manchester_read(w, 0, bit) == [start + bits_of(word) for word in words] and not await w.flags(0) and not await w.flags(1)
+    t = manchester_send(w, 2, start + bits_of(0x600DF00D) + start + bits_of(0xBAD0BAD0), w.now / w.units(1) + 2e-6, bit)
+    t = manchester_send(w, 2, start + bits_of(0x0000BEEF), t + 1e-6, bit)
+    await w.play(t - w.now / w.units(1) + 5e-6 + 3 * w.latency)
+    assert w.words[1][len(heard):] == [0x600DF00D, 0xBEEF], "a word without a pause before it is passed over, the next one is read"
+    return w
+
+
+CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester}
