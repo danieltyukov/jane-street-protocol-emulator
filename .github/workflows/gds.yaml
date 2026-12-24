@@ -43,26 +43,3 @@ jobs:
 
       - name: GL test
         uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
-
-  viewer:
-    # The page in web/ and the finished layout, for Tiny Tapeout's 3D viewer. GitHub Pages
-    # sites are public even when the repository is private, so not before the repository is.
-    if: ${{ !github.event.repository.private }}
-    needs: gds
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-      pages: write # to deploy to Pages
-      id-token: write # to verify the deployment originates from an appropriate source
-    steps:
-      - uses: actions/checkout@v7
-      - run: scripts/site.sh site
-      - uses: actions/download-artifact@v8
-        with:
-          name: tt_submission
-          path: layout
-      - run: find layout -name "*.oas" -exec cp {} site/layout.oas \;
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-      - uses: actions/deploy-pages@v5
