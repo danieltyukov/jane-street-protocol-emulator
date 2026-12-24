@@ -4,6 +4,20 @@ IHP SG13CMOS5L, 8x4 Tiny Tapeout tiles, 1724 x 711 um, LibreLane 3.1.0 through t
 [`src/config.json`](../src/config.json). This page explains the ones that differ from the Tiny Tapeout SRAM example,
 because each of them cost at least one failed layout.
 
+| The finished layout | |
+|---|---|
+| Cells | 47,558, of them 6,871 flip-flops and latches; two memories |
+| Area used | 72 % |
+| Wire | 2.18 m, 345,654 vias, no design rule errors |
+| Setup, 1.08 V and 125 C | met at 60 MHz, with 1.55 ns to spare into flip-flops and 1.09 ns into latches under the [stricter constraints](#two-sets-of-constraints) |
+| Hold, 1.32 V and -40 C | met, with 0.11 ns to spare |
+| Signals slower than the library recommends | 2, at the slow corner |
+| Layout against netlist | equal |
+| Tiny Tapeout's precheck | all 10 checks pass |
+| Power, estimated | 19 mW |
+
+The [project's page](https://danieltyukov.github.io/jane-street-protocol-emulator/) shows it, down to the transistors of one delay line.
+
 ## The one scarce thing is horizontal wire
 
 The process has four routing layers for a tile, and Metal1 is mostly taken by the cells. Metal2 and Metal4 run vertically,
@@ -74,4 +88,21 @@ and made every step of the timing repair 25 times slower. So there are two files
   [never read in their first clock](architecture.md#storage-in-latches) get two clocks and no such deduction.
 - [`signoff.sdc`](../src/signoff.sdc) for the final check, with every path through the latches.
 
-The first is meant to be the stricter one. The second decides.
+The first is meant to be the stricter one. The second decides. In the finished layout no latch borrows more than 4.5 ns of the 8.3 ns
+for which it is open.
+
+## The last tenth of a nanosecond
+
+The first layout with all of this met every setup time and had 0.005 ns of hold margin at the fast corner, 25 signals slower than the
+library recommends, and no room for bad luck. Five settings were tried side by side:
+
+| Setup margin asked for, placement / routing | Density | Repair of slow signals | Hold margin asked for | Result |
+|---|---|---|---|---|
+| 1.0 / 1.0 ns | 64 % | as usual | 0.1 / 0.05 ns | 8 routing conflicts left after 1 h 50 min |
+| 1.0 / 1.0 | 64 | 40 % below the limit | 0.2 / 0.15 | 93 left |
+| 1.0 / 1.0 | 64 | as usual, then again after global routing, 30 % below the limit | 0.2 / 0.15 | 15 left |
+| 2.5 / 2.0 | 66 | as usual | 0.1 / 0.05 | routed; one path misses hold by 0.0009 ns |
+| **2.5 / 2.0** | **66** | **40 % below the limit** | **0.2 / 0.15** | **routed; everything met** |
+
+The two that asked for more setup margin are the ones that could be routed. They were also a little denser, so which of the two changes
+helped is not known.

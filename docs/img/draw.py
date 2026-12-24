@@ -6,7 +6,7 @@ THEMES = {
     "light": dict(ink="#0b0b0b", soft="#52514e", line="#c3c2b7", face="#f4f3ee", blue="#2a78d6", pale="#dbe8f9", orange="#c2571a"),
     "dark": dict(ink="#ffffff", soft="#c3c2b7", line="#52514e", face="#262624", blue="#5598e7", pale="#1d3350", orange="#ee8a4f"),
 }
-CLOCK_NS, STEP_NS = 1000 / 60, 0.226                    # 60 MHz; mean output step after routing, typical corner
+CLOCK_NS, STEP_NS = 1000 / 60, 0.228                    # 60 MHz; mean output step after routing, typical corner
 
 
 class Drawing:
