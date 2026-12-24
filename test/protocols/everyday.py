@@ -530,5 +530,74 @@ async def adb(bench):
     return w
 
 
+# -- PlayStation controller: https://psx-spx.consoledev.net/controllersandmemorycards/, "Controller and Memory Card Signals" and
+#    "Standard Controllers". The identities 5A41h and 5A73h and the order of the buttons are from its tables.
+
+class Pad:
+    """Shifts on the falling edge, reads on the rising one, and asks for each further byte with a pulse on /ACK."""
+
+    def __init__(self, w, answer, delay=8e-6, cmd=0, clk=1, dat=2, sel=3, ack=4):
+        self.w, self.answer, self.delay = w, answer, delay
+        self.cmd, self.clk, self.dat, self.sel, self.ack = cmd, clk, dat, sel, ack
+        self.got, self.polls, self.bits, self.fell, self.ready, self.changed = [], [], [], None, 0, 0
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        t /= w.units(1)
+        if pin == self.sel:
+            if level and (self.got or self.bits):
+                assert not self.bits, "the pad was let go within a byte"
+                self.polls.append(bytes(self.got))
+            self.got, self.bits, self.ready = [], [], t
+            w.drive(self.dat, None)
+        elif pin == self.cmd:
+            self.changed = t
+        elif pin == self.clk and not w.level(self.sel):
+            if level:
+                assert abs(t - self.fell - 2e-6) < 0.1e-6 and t - self.changed > 1.5e-6
+                self.bits.append(w.level(self.cmd))
+                if len(self.bits) == 8:
+                    self._byte(t)
+                return
+            assert t > self.ready and (not self.bits or abs(t - self.fell - 4e-6) < 0.1e-6), "250 kHz, and not before the end of /ACK"
+            self.fell = t
+            if self.got and self.answer:
+                bit = self.answer[len(self.got) - 1] >> len(self.bits) & 1
+                w.drive(self.dat, None if bit else 0, w.units(t + 0.4e-6))
+
+    def _byte(self, t):
+        self.got.append(word_of(self.bits))
+        self.bits, last = [], len(self.got) > len(self.answer or b"")
+        if self.got[0] == 1 and self.answer and not last:
+            self.ready = t + self.delay + 3e-6
+            self.w.drive(self.ack, 0, self.w.units(t + self.delay))
+            self.w.drive(self.ack, None, self.w.units(self.ready))
+        else:
+            self.ready = t + 1                                       # no clock may come any more
+        self.w.drive(self.dat, None, self.w.units(t + 2e-6))
+
+
+async def psx_pad(bench):
+    w = await bench.open(program("psx_pad"), modes={2: "in", 4: "in"})
+    pad = Pad(w, bytes.fromhex("415af7bf"))                          # digital: start and cross are pressed
+    w.send([0])
+    await w.play(0.6e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 2 and pad.polls)
+    assert w.words[0] == [0x5A41, 0xBFF7] and pad.polls == [bytes.fromhex("0142000000")]
+    pad.answer, pad.delay = bytes.fromhex("735aeffd80017fc3"), 60e-6                          # with sticks, and slow: up and R2
+    w.send([0xFF01])
+    await w.play(1.2e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 6 and len(pad.polls) == 2)
+    assert w.words[0][2:] == [0x5A73, 0xFDEF, 0x0180, 0xC37F]
+    assert pad.polls[1] == bytes.fromhex("01420001ff00000000"), "the motors are after 01 42 00"
+    pad.answer = None                                               # unplugged
+    w.send([0])
+    await w.play(0.4e-3 + 2 * w.latency, until=lambda: len(pad.polls) == 3)
+    assert w.words[0][6:] == [0xFFFFFFFF] and pad.polls[2] == b"\x01" and w.level(3) == 1
+    pad.answer = bytes.fromhex("415afffe")
+    w.send([0])
+    await w.play(0.6e-3 + 2 * w.latency, until=lambda: len(w.words[0]) == 9)
+    assert w.words[0][7:] == [0x5A41, 0xFEFF] and not await w.flags()
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
-         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb}
+         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad}
