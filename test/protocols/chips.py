@@ -706,4 +706,178 @@ async def rffe(bench):
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe}
+# -- I3C Basic: MIPI gives the specification out on request only. Frames and the example with an LSM6DSO: ST's application note AN5879,
+#    https://www.st.com/resource/en/application_note/an5879-introduction-to-i3c-for-stm32-mcus-stmicroelectronics.pdf, chapters 2, 8, 9
+#    Times of the controller: tables 6-45 and 6-46 of https://www.ti.com/lit/ds/symlink/am68a.pdf
+#    Times of a target, and how a read ends: table 6.6 and figures 6-1 to 6-3 of https://www.ti.com/lit/ds/symlink/tmp139.pdf
+
+class I3cBus:
+    """Targets on one bus. numbers: identity, BCR and DCR of each, 64 bits. They have registers like those of an LSM6DSO."""
+    SDA, DRIVEN, SCL = 0, 1, 2
+
+    def __init__(self, w, numbers):
+        self.w, self.numbers, self.address = w, numbers, {}                    # address: the number of the target that has it
+        self.registers = {n: {0x0F: 0x6C} for n in numbers}
+        self.bits = self.sends = self.code = None                              # sends: a level for each fall of SCL, None to let go
+        self.rose = self.fell = self.moved = self.began = self.ended = -10**9
+        self.open_drain, self.log, self.periods = False, [], []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        s = lambda x: w.units(x - w.grid) - 2
+        if pin == self.SDA and w.level(self.SCL):
+            assert t - self.rose >= s(19.2e-9), "SCL is high for a while before a start or a stop"
+            again, self.sends = self.bits is not None, None
+            if level:
+                self.bits, self.code, self.ended = None, None, t
+                self.log.append("P")
+            else:
+                assert again or t - self.ended >= s(500e-9), "bus free time"
+                self.began, self.fell, self.header = t, t, not again
+                self._next(self._address, open_drain=not again)
+                self.log.append("Sr" if again else "S")
+        elif pin == self.SDA:
+            assert self.sends is not None or self.bits is None or t - self.fell >= s(3e-9), "hold time"
+            self.moved = t
+        elif pin == self.SCL and level:
+            if self.bits is not None:
+                assert t - self.fell >= s(200e-9 if self.open_drain else 35e-9), "SCL low"
+                assert t - self.moved >= s(8e-9) and t - self.rose >= s(80e-9), "set-up time, 12.5 MHz"
+                self.periods.append(t - self.rose)
+                self.bits.append(w.level(self.SDA))
+                self.stage(len(self.bits), self._number(), w.level(self.DRIVEN), t)
+            self.rose = t
+        elif pin == self.SCL:
+            assert t - self.rose >= s(35e-9) and t - self.began >= s(38.4e-9), "SCL high"
+            assert self.bits is None or t - self.fell <= w.units(100e-6), "10 kHz"
+            self.fell = t
+            if self.sends:
+                bit = self.sends.pop(0)
+                if self.stage == self._read:
+                    w.drive(self.SDA, 1 - bit, t + w.units(0.5e-9))             # not yet valid
+                w.drive(self.SDA, bit, t + w.units(12e-9))
+            elif self.sends is not None:
+                w.drive(self.SDA, None, t + w.units(12e-9))
+                self.sends = None
+
+    def _number(self):
+        return int("".join(map(str, self.bits)), 2)
+
+    def _next(self, stage, open_drain=False):
+        self.bits, self.stage, self.open_drain = [], stage, open_drain
+
+    def _address(self, n, value, driven, t):
+        if n <= 8:
+            assert not (driven and self.bits[-1]) if self.open_drain else driven, "open drain after a start, then push-pull"
+        if n == 8:
+            assert not self.header or value == 0xFC, "a transfer begins with 7e"
+            self.log.append(f"{value >> 1:02x}{'WR'[value & 1]}")
+            self.count, then = 0, []
+            if value == 0xFC:
+                self.target = self.numbers[0]
+            elif value == 0xFD:
+                assert self.code == 7
+                self.target = min(set(self.numbers) - set(self.address.values()), default=None)          # the lowest wins the arbitration
+                then = [None if self.target >> i & 1 else 0 for i in range(63, -1, -1)] if self.target else []
+            else:
+                self.target = self.address.get(value >> 1)
+                if value & 1 and self.target:
+                    data = self._reply()
+                    then = [x for i, b in enumerate(data) for x in SdioCard._bits([b]) + [int(i < len(data) - 1)]]
+            self.sends = [0, *then] if self.target else None
+        elif n == 9:
+            assert not driven and value & 1 == (self.target is None), "acknowledge"
+            if self.target:
+                self._next(self._written if not value & 2 else self._identity if value >> 1 == 0xFD else self._read, value >> 1 == 0xFD)
+            else:
+                self._next(self._nothing)
+
+    def _nothing(self, n, value, driven, t):
+        """Until the next start or stop. The clock rises once before it."""
+        assert n == 1
+
+    def _written(self, n, value, driven, t):
+        assert driven, "push-pull"
+        if n < 9:
+            return
+        assert value.bit_count() % 2, "odd parity"
+        byte = value >> 1
+        if self.log[-1] == "7eW":
+            assert self.count == 0
+            self.code = byte
+            if byte == 6:
+                self.address.clear()
+        else:
+            assert self.code is None
+            if self.count:
+                self.registers[self.target][self.pointer] = byte
+            self.pointer = byte if self.count == 0 else self.pointer + 1
+        self.log.append(f"{byte:02x}")
+        self.count += 1
+        self._next(self._written)
+
+    def _reply(self):
+        """All registers from the last address on, or what the command code asks for."""
+        n = self.target
+        if self.code is None:
+            return [self.registers[n].get(a, 0) for a in range(self.pointer, 0x80)]
+        return list({0x8D: (n >> 16).to_bytes(6, "big"), 0x8E: [n >> 8 & 0xFF], 0x8F: [n & 0xFF]}[self.code])
+
+    def _read(self, n, value, driven, t):
+        assert not driven
+        if n == 9:
+            self.log.append(f"{value >> 1:02x}'")
+            self.w.drive(self.SDA, None, t + self.w.units(12e-9))              # lets go of T while SCL is high
+            self._next(self._read if value & 1 else self._nothing)
+
+    def _identity(self, n, value, driven, t):
+        assert not driven
+        if n == 64:
+            assert value == self.target
+            self._next(self._assign, open_drain=True)
+
+    def _assign(self, n, value, driven, t):
+        if n <= 8:
+            assert not (driven and self.bits[-1]), "open drain"
+        if n == 8:
+            assert value.bit_count() % 2, "odd parity"
+            self.sends, self.address[value >> 1] = [0], self.target
+            self.log.append(f"{value:02x}")
+        elif n == 9:
+            assert not driven and not value & 1
+            self._next(self._nothing)
+
+
+async def i3c(bench):
+    hold = {0: 77, 1: 77}                                                      # 5 ns, in 1/256 clock
+    w = await bench.open(program("i3c"), modes={0: "tri"}, skew=hold)
+    first = 0x0208006C100B << 16 | 0x0744                                      # AN5879, table 13: an LSM6DSO
+    second = 0x0208006C200B << 16 | 0x0744                                     # and one with another instance number
+    bus, expect = I3cBus(w, [second, first]), []
+
+    async def ask(words, answer, seen):
+        expect.extend(answer)
+        w.send(words)
+        await w.play(100e-6 + (len(words) + len(answer)) * w.latency, until=lambda: len(w.words[0]) == len(expect))
+        await w.play(1e-6)
+        assert w.words[0] == expect and " ".join(bus.log) == seen, (w.words, bus.log)
+        bus.log.clear()
+
+    say = lambda address, write=0, read=0, code=0: read << 24 | code << 16 | write << 8 | address
+    await ask([say(0x32, code=0x07)], [16, first >> 32, first & 0xFFFFFFFF, second >> 32, second & 0xFFFFFFFF],
+              "S 7eW 07 Sr 7eR 64 Sr 7eR 67 Sr 7eR P")                         # 9.6.2: the address 32 with parity 0
+    assert bus.address == {0x32: first, 0x33: second}
+    await ask([say(0x32, read=8, code=0x8F)], [1, 0x44], "S 7eW 8f Sr 32R 44' P")                        # 9.7: the target ends it
+    await ask([say(0x32, 1, 1), 0x0F000000], [1, 0x6C], "S 7eW Sr 32W 0f Sr 32R 6c' Sr P")               # 9.8: the controller does
+    await ask([say(0x33, 6), 0x10A55A00, 0xFF3C0000], [0], "S 7eW Sr 33W 10 a5 5a 00 ff 3c P")
+    await ask([say(0x33, 1, 6), 0x10000000], [6, 0xA55A00FF, 0x3C00], "S 7eW Sr 33W 10 Sr 33R a5' 5a' 00' ff' 3c' 00' Sr P")
+    await ask([say(0x34, 0, 2)], [0xFFFFFFFF], "S 7eW Sr 34R P")               # nobody has this address
+    await ask([say(0x34, 1), 0x0F000000], [0xFFFFFFFF], "S 7eW Sr 34W P")
+    await ask([say(0x00, code=0x06)], [0], "S 7eW 06 P")                       # all of them lose their address
+    assert not bus.address and w.level(0) and w.level(2) and not w.level(1)
+    assert abs(min(bus.periods) - w.units(1 / 12e6)) < w.units(w.grid) + 2
+    assert not await w.flags()
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe, "i3c": i3c}
