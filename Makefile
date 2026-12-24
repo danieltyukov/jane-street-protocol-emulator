@@ -14,15 +14,18 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint test synth test-gl docs clean
+.PHONY: setup check lint unit test synth test-gl docs clean
 
 setup:
 	./scripts/setup.sh
 
-check: lint test synth test-gl
+check: lint unit test synth test-gl
 
 lint:
 	$(VERILATOR) --lint-only -Wall -Wno-DECLFILENAME $(SOURCES)
+
+unit:
+	./test/unit/run.sh
 
 # Each simulation gets its own copy of test/, so they can run at the same time.
 define simulate
