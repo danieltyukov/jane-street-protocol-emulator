@@ -218,4 +218,80 @@ async def sdi12(bench):
     return w
 
 
-CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12}
+# -- DSHOT: https://brushlesswhoop.com/dshot-and-bidirectional-dshot/ (the frame 1000001011000110, its inverted variant with
+#    the checksum 1001, the groups 11010100101111010110 of an answer, and the coding of 1010...10, are its examples). It names no
+#    tolerances. The pulses here have to be right to 2 %, and the answers begin 25 to 35 us after a frame, 2 % slow or fast
+
+class SpeedController:
+    """An ESC. Measures every pulse and every bit, checks the checksum and, if the levels are upside down, answers."""
+    GROUPS = dict(zip(range(16), (0x19, 0x1B, 0x12, 0x13, 0x1D, 0x15, 0x16, 0x17, 0x1A, 0x09, 0x0A, 0x0B, 0x1E, 0x0D, 0x0E, 0x0F)))
+
+    def __init__(self, w, rate, both):
+        self.w, self.rate, self.both, self.frames, self.rises, self.bits = w, rate, both, [], [], []
+        self.deaf, self.answers = 0, []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin or t <= self.deaf or not self.rises and level == self.both:
+            return
+        bit = w.units(1 / self.rate)
+        if level != self.both:
+            assert not self.rises or abs((t - self.rises[-1]) / bit - 1) < 0.02, "length of a bit"
+            assert self.rises or not self.frames or t - self.over > 1.5 * bit, "pause between two frames"
+            self.rises.append(t)
+            return
+        high = (t - self.rises[-1]) / bit
+        self.bits.append(int(high > 0.5625))
+        assert abs(high / (0.75 if self.bits[-1] else 0.375) - 1) < 0.02, "length of a pulse"
+        if len(self.bits) == 16:
+            self.over, frame = self.rises[0] + 16 * bit, "".join(map(str, self.bits))
+            self.frames.append(frame)
+            self.rises, self.bits = [], []
+            groups = [int(frame[i:i + 4], 2) for i in (0, 4, 8, 12)]
+            assert groups[0] ^ groups[1] ^ groups[2] ^ groups[3] == 15 * self.both, "checksum"
+            if self.answers:
+                self.answer(t, *self.answers.pop(0))
+
+    @staticmethod
+    def levels(groups):
+        """21 bits: a 0, and then a change of level for each 1."""
+        out = "0"
+        for g in groups:
+            out += str(int(out[-1]) ^ int(g))
+        return out
+
+    def answer(self, t, value, after, speed, spoil=0):
+        w, value = self.w, value << 4 | (value ^ value >> 4 ^ value >> 8) & 15
+        self.groups = "".join(f"{self.GROUPS[value >> s & 15]:05b}" for s in (12, 8, 4, 0))
+        t += w.units(after)
+        for i, b in enumerate(self.levels(self.groups)):
+            w.drive(0, int(b) ^ (i == spoil > 0), t)
+            t += w.units(0.8 / self.rate / speed)
+        w.drive(0, None, t)
+        self.deaf = t
+
+
+async def dshot(bench, rate, both=False):
+    w = await bench.open(program("dshot", RATE=rate, BIDIRECTIONAL=int(both)), modes={0: "od" if both else "pp"})
+    if not both:
+        await w.play(1e-6)
+    esc = SpeedController(w, rate, both)
+    assert esc.levels("10101010101010101010") == "011001100110011001100"
+    if not both:
+        w.send([1046 << 1, 2047 << 1 | 1, 0])
+        await w.play(3 * 17 / rate + 40e-6 + 3 * w.latency, until=lambda: len(esc.frames) == 3)
+        assert esc.frames == ["1000001011000110", "1111111111111111", "0000000000000000"] and not await w.flags()
+        return w
+    esc.answers = [(0x82C, 30e-6, 1), (0xFFF, 25e-6, 1.02), (0x155, 35e-6, 0.98), (0x82C, 30e-6, 1, 7)]
+    for i, (value, answer) in enumerate([(1046, 0x82C), (48, 0xFFF), (2047, 0x155), (100, 0x1000), (0, 0x2000)]):
+        w.send([value << 1])
+        await w.play(200e-6 + 2 * w.latency, until=lambda: len(w.words[0]) > i)
+        assert w.words[0][i:] == [answer]
+        assert i or esc.frames == ["1000001011001001"] and esc.groups == "11010100101111010110"
+    assert [int(f[:11], 2) for f in esc.frames] == [1046, 48, 2047, 100, 0] and not await w.flags()
+    return w
+
+
+CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12,
+         "dshot": lambda bench: dshot(bench, 600000), "dshot_bidirectional": lambda bench: dshot(bench, 600000, True),
+         "dshot300_bidirectional": lambda bench: dshot(bench, 300000, True)}
