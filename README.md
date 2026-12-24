@@ -101,7 +101,7 @@ device misreads. `make web` serves the same page locally.
 |---|---|
 | Design | complete: 47,558 cells and two memories on 1724 x 711 um |
 | Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
-| Tests | 104 on the chip. On the reference model 176 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 109 on the chip. On the reference model 176 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 
 ## Try it

@@ -11,13 +11,14 @@ import sys
 import tempfile
 
 import cocotb
+from cocotb.triggers import RisingEdge, Timer
 
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
 from protocols import buses, decoded, drawn, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
-from vernier.host import FIFO, MAIL  # noqa: E402
+from vernier.host import CAL, ENTRY, FLAGS, FIFO, IMEM, LATE, LOOP, MAIL, NOW, RUN  # noqa: E402
 
 
 @cocotb.test()
@@ -247,6 +248,216 @@ async def first_late_time(dut):
         assert flags["late"] == 1 and flags["first_late"][0] == 0
         assert flags["first_late"][1] != before, f"cleared {wait} clocks later, the time is still the old one"
         before = flags["first_late"][1]
+
+
+@cocotb.test()
+async def every_flag(dut):
+    """Every bit of the flag register is set by what it stands for and by nothing else, and is cleared alone."""
+    w = await Chip(dut).open(assemble("".join(f"""
+.thread {t}
+next{t}:  pop  r0
+        beq  r0, 1, late{t}
+        beq  r0, 2, near{t}
+        beq  r0, 3, far{t}
+        cfg  timed, 8 | {t}
+        beq  r0, r0, next{t}
+late{t}:  sync 1clk
+        gett r1
+        pin  1 << {t}, 0
+        push r1
+        beq  r0, r0, next{t}
+near{t}:  sync 64clk                   ; two edges of one pin at the same moment
+        pin  1 << {t}, 1 << {t}
+        adv  20clk
+        pin  1 << {t}, 0
+        pin  1 << {t}, 1 << {t}
+        beq  r0, r0, next{t}
+far{t}:   sync 64clk
+        pin  16 << {t}, 16 << {t}
+        adv  20clk
+        pin  16 << {t}, 0
+        pin  16 << {t}, 16 << {t}
+        beq  r0, r0, next{t}""" for t in range(4))))
+    h = w.host
+
+    async def flags(late=0, blur=0, lost=0, close=0, who=None):
+        await w._clocks(40)
+        await h.write(0x803, 0xFFFFFFFF)                    # an address without a register: nothing may come of it
+        got, want = await h.read(FLAGS), close << 12 | lost << 8 | blur << 4 | late
+        assert got & 0xFFCFFFFF == want and who in (None, got >> 20 & 3), f"flags {got:08x}, not {want:08x} from {who}"
+        assert int(dut.uo_out.value) >> 6 & 1 == (want != 0)
+
+    await flags()
+    first = None                                            # the first late action, whoever is late after it
+    seen = 0
+    for t in (2, 1, 3, 0):
+        await h.send(t, 1)
+        await w.play(5e-6, until=lambda: w.words[t])
+        first = first or w.words[t][0]
+        seen |= 1 << t
+        await flags(late=seen, who=2)
+        assert await h.read(LATE) == first
+    for t in (0, 2, 3, 1):
+        await h.write(FLAGS, 1 << t)
+        seen &= ~(1 << t)
+        await flags(late=seen)
+
+    for p in range(8):
+        await h.send(p & 3, 2 + (p >> 2))
+        await w._clocks(120)
+        await flags(close=1 << p)
+        await h.write(FLAGS, 0xFFFFF & ~(1 << 12 + p))      # all the others
+        await flags(close=1 << p)
+        await h.write(FLAGS, 1 << 12 + p)
+        await flags()
+
+    for p in range(8):
+        await h.pin(p, "in")
+    for t in range(4):
+        await h.send(t, 4)
+    await w._clocks(60)
+    await h.clear()
+    for flag in ("blur", "lost"):
+        for t in range(4):
+            if flag == "blur":                              # comes and goes between two looks at the pin
+                for phase in (3000, 5000, 7000, 9000, 11000):
+                    await RisingEdge(dut.clk)
+                    await Timer(phase, "ps")
+                    w.drive(t, 0)
+                    await Timer(5000, "ps")
+                    w.drive(t, None)
+                    await w._clocks(20)
+                    if (await h.flags())["blur"]:
+                        break
+            else:                                           # and nobody fetches these
+                for i in range(20):
+                    w.drive(t, i & 1)
+                    await w._clocks(5)
+                w.drive(t, None)
+            await flags(**{flag: 1 << t})
+            await h.write(FLAGS, 0xFFFFF & ~(1 << {"blur": 4, "lost": 8}[flag] + t))
+            await flags(**{flag: 1 << t})
+            await h.write(FLAGS, 1 << {"blur": 4, "lost": 8}[flag] + t)
+            await flags()
+
+
+@cocotb.test()
+async def every_register(dut):
+    """What the host reads from all registers after a reset and after writing ones, unused bits and addresses included."""
+    w = await Chip(dut).open(assemble(".thread 3\n sync 1clk\n pin 1, 0\n halt"))
+    h, usual = w.host, 128 << 18 | 429 << 8 | 152
+    await w._clocks(200)
+    assert await h.read(LATE) and await h.read(FLAGS) == 3 << 20 | 8
+    dut.rst_n.value = 0
+    await w._clocks(5)
+    dut.rst_n.value = 1
+    await w._clocks(10)
+
+    async def check(**known):
+        want = {0x800: 0x564E5231, CAL: usual, **{int(k[1:], 16): v for k, v in known.items()}}
+        for a in range(0x800, 0x820):
+            got = await h.read(a)
+            if a == NOW:
+                assert got >> 24 == 0 and (await h.read(a) - got) % (1 << 24) in range(1, 2000)
+            else:
+                assert got == want.get(a, 0), f"{a:03x} reads {got:08x}, not {want.get(a, 0):08x}"
+
+    await check()
+    pins = {f"x{0x810 + p:x}": (0x123 * (p + 1) & 0x7FF) << 8 | p & 3 for p in range(8)}
+    for p in range(8):
+        await h.write(0x810 + p, 0xFFF80000 | 0xFC | pins[f"x{0x810 + p:x}"])
+    await h.write(LOOP, 0xFFFFFFFA)
+    await h.write(CAL, 0xFFFFFFFF)
+    await check(x806=0xA, x805=0x3FFFFFF, **pins)
+    await h.write(CAL, 0xFC000000)
+    await check(x806=0xA, x805=0, **pins)
+    await h.write(MAIL, 0x89ABCDEF)                         # a word waits for its thread, whatever else is written
+    await h.write(LOOP, 0)
+    await h.write(IMEM, *assemble(" pop r0\n push r0\n halt").words)
+    await h.write(ENTRY, 0)
+    await h.start(0)
+    await w.play(5e-6, until=lambda: w.words[0])
+    assert w.words[0] == [0x89ABCDEF]
+
+
+@cocotb.test()
+async def every_pin_mode(dut):
+    """What each mode does with each pin, whatever level the program and its neighbour give it."""
+    w = await Chip(dut).open(assemble("next: pop r0\n sync 32clk\n pin 0xff, r0\n beq r0, r0, next"))
+    for mode in ("in", "pp", "od", "tri"):
+        for p in range(8):
+            await w.host.pin(p, mode)
+        for y in (0x00, 0xFF, 0x55, 0xAA, 0x33, 0xCC, 0x1B, 0xE4):
+            await w.host.send(0, y)
+            await w._clocks(100)
+            beside = (y & 0x55) << 1 | (y & 0xAA) >> 1
+            enable = {"in": 0, "pp": 0xFF, "od": ~y & 0xFF, "tri": beside}[mode]
+            assert int(dut.uio_oe.value) == enable, (mode, y)
+            assert int(dut.uio_out.value) & enable == (0 if mode == "od" else y & enable), (mode, y)
+
+
+@cocotb.test()
+async def one_thread_stopped(dut):
+    """The host stops one thread, and the other three go on. A start lets it begin again."""
+    w = await Chip(dut).open(assemble("".join(f"""
+.thread {t}
+        sync 64clk
+        push r7
+loop{t}:  adv  40clk
+        pin  1 << {t}, 0
+        adv  40clk
+        pin  1 << {t}, 1 << {t}
+        beq  r0, r0, loop{t}""" for t in range(4))))
+    await w.play(5e-6)
+    for t in range(4):
+        await w.host.stop(t)
+        await w._clocks(200)                                # what was in its queue has left
+        before = [len(x) for x in w.wave[:4]]
+        await w._clocks(400)
+        moved = [len(x) > n for x, n in zip(w.wave, before)]
+        assert moved == [x != t for x in range(4)] and (await w.host.status()).running == 15 & ~(1 << t), (t, moved)
+        assert await w.host.read(RUN) == 15 & ~(1 << t)
+        await w.host.start(t)
+        await w.play(5e-6, until=lambda: len(w.words[t]) == 2)
+        assert w.words[t] == [0, 0] and await w.host.read(RUN) == 15
+
+
+@cocotb.test()
+async def after_a_reset(dut):
+    """A program that a host loads without clearing anything: all registers are 0, all settings 0 and the line is high."""
+    prog = assemble("".join(f"""
+.thread {t}
+{"".join(f" push r{i}{chr(10)}" for i in range(8))}
+        ld   r1, [r0 + 0x100]
+        push r1
+        cfg  period, 20clk
+        cfg  data, {t}
+        cfg  timed, {t} << 4 | {t}
+        cfg  code, 1
+        sync 64clk
+        li   r1, 0b0110
+        both r1, 4
+        get  r2
+        push r2
+        halt""" for t in range(4)))
+    w = await Chip(dut).open(assemble(".thread 0\n halt"))
+    dut.rst_n.value = 0
+    await w._clocks(5)
+    dut.rst_n.value = 1
+    await w._clocks(10)
+    for p in range(8):
+        await w.host.pin(p)
+    if w.always:
+        c, _ = Chip.known
+        await w.host.write(CAL, c["high"] << 18 | c["step_len"] << 8 | c["half_steps"])
+    await w.host.write(IMEM, *prog.words)
+    for t in range(4):
+        await w.host.write(ENTRY + t, prog.entry[t])
+        begin = len(w.wave[t])
+        await w.host.start(t)
+        await w.play(20e-6, until=lambda: len(w.words[t]) == 10)
+        assert w.words[t] == [0] * 9 + [0b0110], (t, w.words[t])
+        assert [v for _, v in w.wave[t][begin:]] == [0, 1] and not await w.flags(t), w.wave[t][begin:]
 
 
 @cocotb.test()
