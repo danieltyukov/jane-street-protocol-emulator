@@ -614,7 +614,223 @@ async def can_fd(bench):
     return w
 
 
+# -- M-Bus for meters: https://m-bus.com/documentation-wired/05-data-link-layer and 06-application-layer (its two example answers).
+#    EN 13757 itself is not public; the page is the text of the M-Bus user group from which it was made
+
+MBUS_FIXED = bytes.fromhex("68 13 13 68 08 05 73 78 56 34 12 0a 00 e9 7e 01 00 00 00 35 01 00 00 3c 16")
+MBUS_VARIABLE = bytes.fromhex("68 1f 1f 68 08 02 72 78 56 34 12 24 40 01 07 55 00 00 00 03 13 15 31 00 da 02 3b 13 01 8b 60 04 37 18 02 18 16")
+
+
+class Meters:
+    """Meters on an M-Bus: they understand the short frames on p0 and answer on p1, each with a clock and a delay of its own."""
+
+    def __init__(self, w, baud, answers):
+        self.w, self.bit, self.answers = w, 1 / baud, answers          # answers: address -> (bytes, delay in bits, speed, wrong parity at)
+        self.frames, self.got, self.begun, self.free = [], [], None, 0
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        if self.begun is None:
+            assert not level and t >= self.free - w.units(w.grid) - 2, "a request while an answer is under way"
+            if self.got:
+                assert abs(t - self.next) < w.units(0.01 * self.bit), "no pause inside a frame"
+            self.begun, self.bits = t, []
+            w.later(t + w.units(self.bit / 2), self.sample)
+        k = (t - self.begun) / w.units(self.bit)
+        assert abs(k - round(k)) < 0.01, "baud rate"
+
+    def sample(self, t):
+        self.bits.append(self.w.level(0, t))
+        if len(self.bits) < 11:
+            return self.w.later(self.begun + self.w.units((len(self.bits) + 0.5) * self.bit), self.sample)
+        assert self.bits[0] == 0 and self.bits[10] == 1 and sum(self.bits[1:10]) % 2 == 0, "start bit, stop bit, even parity"
+        self.got.append(sum(b << i for i, b in enumerate(self.bits[1:9])))
+        self.next, self.begun = self.begun + self.w.units(11 * self.bit), None
+        if len(self.got) == 5:
+            start, control, address, total, stop = self.got
+            assert (start, total, stop) == (0x10, control + address & 0xFF, 0x16), "a short frame"
+            self.frames.append((control, address))
+            self.got, self.ended = [], self.next
+            reply = b"\xe5" if control == 0x40 else self.answers[address][0]
+            if reply:
+                self.say(self.next, reply, *self.answers[address][1:])
+
+    def say(self, t, data, delay, speed, flaw=None):
+        w, bit = self.w, self.w.units(self.bit / speed)
+        t += w.units(delay * self.bit)
+        for i, byte in enumerate(data):
+            for k, b in enumerate([0, *low_first([byte]), byte.bit_count() % 2 ^ (i == flaw), 1]):
+                w.drive(1, b, t + (11 * i + k) * bit)
+        self.free = t + 11 * len(data) * bit
+
+
+async def mbus_meter(bench):
+    assert all(sum(f[4:-2]) & 0xFF == f[-2] and f[1] == len(f) - 6 for f in (MBUS_FIXED, MBUS_VARIABLE))
+    if not bench.grid:                                                 # 2400 baud take too long on a simulated chip
+        await mbus_talk(bench, 2400, [0x4005, 0x7B05])
+        await mbus_talk(bench, 38400, [0x5B02, 0x7B07, 0x7B03, 0x7B04, 0x7B06, 0x7B08])
+    return await mbus_talk(bench, 38400, [0x7B09])
+
+
+async def mbus_talk(bench, baud, told):
+    w = await bench.open(program("mbus_meter", BAUD=baud), modes={1: "in"})
+    short = bytes.fromhex("68 03 03 68 08 09 70 81 16")                # no user data
+    limit = 330 + 0.05 * baud                                          # in bits: a meter may take so long, the master has to wait so long
+    dev = Meters(w, baud, {5: (MBUS_FIXED, 11.5, 1.01), 2: (MBUS_VARIABLE, limit - 1, 0.99), 9: (short, 12, 0.99), 7: (b"", 0, 1),
+                           3: (MBUS_FIXED[:-2] + b"\x3d\x16", 20, 1), 4: (MBUS_FIXED, 20, 1, 9), 6: (MBUS_FIXED[:20], 20, 1),
+                           8: (short[:2] + b"\x04" + short[3:], 20, 1)})
+    words = lambda data, end: [0x100 | b for b in data] + [end]
+    want = {0x4005: words(b"\xe5", 0), 0x7B05: words(MBUS_FIXED, 0), 0x5B02: words(MBUS_VARIABLE, 0), 0x7B09: words(short, 0),
+            0x7B07: [1],                                               # nobody there
+            0x7B03: words(MBUS_FIXED[:-2] + b"\x3d", 2),               # a wrong sum
+            0x7B04: words(MBUS_FIXED[:9], 2),                          # a wrong parity bit in the tenth character
+            0x7B06: words(MBUS_FIXED[:20], 2),                         # the end is missing
+            0x7B08: words(b"\x68\x03\x04", 2)}                        # two lengths that differ
+    for word in told:
+        before = len(w.words[0])
+        w.send([word])
+        await w.play(0.8 + w.latency, until=lambda: len(w.words[0]) > before and w.words[0][-1] < 0x100)
+        assert w.words[0][before:] == want[word], hex(word)
+        if want[word] == [1]:
+            assert w.now >= dev.ended + w.units(limit / baud), "a meter may take 330 bits and 50 ms"
+    assert dev.frames == [(word >> 8, word & 0xFF) for word in told]
+    assert not await w.flags()
+    return w
+
+
+# -- MBus, between chips: MBus Specification of the University of Michigan, chapters 2, 3, 5 and 9, figures 4 and 5,
+#    https://github.com/mbus/mbus/blob/master/m3_mbus_releases/r04p2g/doc/MBus_Specification.pdf
+
+class RingMember:
+    """A member of the ring. It passes data and clock on after 8 ns, except where the specification has it drive them itself."""
+    DELAY = 8e-9
+
+    def __init__(self, w, prefix, room=99, priority=False):
+        self.w, self.prefix, self.room, self.priority, self.after = w, prefix, room, priority, None
+        self.din = self.cin = self.data = self.clock = 1
+        self.hold = self.mine = None                                   # what it drives instead of passing on: clock and data
+        self.state, self.messages, self.pulses, self.fallen = "idle", [], 0, 0
+        self.moved = False
+
+    def out(self, t):
+        data, clock = self.din if self.mine is None else self.mine, self.cin if self.hold is None else self.hold
+        if (data, clock) != (self.data, self.clock):
+            self.data, self.clock = data, clock
+            self.w.later(t + self.w.units(self.DELAY), lambda t: self.after(t, data, clock))
+
+    def input(self, t, data, clock):
+        fell, rose = self.cin and not clock, clock and not self.cin
+        if clock and self.cin and data != self.din:                    # data moves while the clock is high
+            self.moved = True
+            self.pulses += data
+            if self.pulses == 3 and self.state != "control":
+                self.state, self.edges, self.mine, self.hold = "control", 0, None, None
+                self.control, self.moved = [], False
+        self.din, self.cin = data, clock
+        if fell:
+            self.fallen, self.pulses = t, 0
+            self.fall()
+        if rose:
+            assert t - self.fallen >= self.w.units(1.25e-6 - self.w.grid) - 2, "400 kHz"
+            self.rise(t)
+        self.out(t)
+
+    def fall(self):
+        assert self.state != "bits" or not self.moved, "data may change only while the clock is low, except for three pulses or more"
+        self.moved = False
+        if self.state == "idle":
+            self.state, self.edges, self.bits, self.overrun = "begin", 0, [], False
+        elif self.state == "begin" and self.edges == 1 and self.priority:
+            self.mine = 1                                              # asks with priority and does not pass the 0 on
+        elif self.state == "bits" and self.priority:
+            self.mine = 0
+        elif self.state == "control":
+            if self.edges == 1 and self.overrun:
+                self.mine = 0                                          # not the end of the message, but an error
+            elif self.edges == 2:
+                self.mine = 1 if self.overrun else 0 if self.addressed() and self.control == [1] else None
+            elif self.edges == 3:
+                self.mine = None
+
+    def rise(self, t):
+        self.edges += self.state != "idle"
+        if self.state == "begin":
+            if self.edges == 1:
+                assert t - self.fallen >= self.w.units(2 * 1.25e-6), "time to wake up"
+                assert not self.din, "the mediator asks for the bus"
+            elif self.edges == 3:
+                self.state = "bits"
+        elif self.state == "bits":
+            self.bits.append(self.din)
+            if self.addressed() and self.prefix and len(self.bits) >= max(8 * (self.room + 1) + 3, 41):
+                self.overrun, self.hold = True, 1
+        elif self.state == "control":
+            if self.edges in (2, 3):
+                self.control.append(self.din)
+            elif self.edges == 4:
+                assert self.din, "the bus at rest"
+                n = len(self.bits)
+                assert self.control[0] == 0 or n % 8 == 0, "whole bytes behind the sender"
+                whole = self.bits[:n // 8 * 8]
+                self.messages.append((bytes(int("".join(map(str, whole[i:i + 8])), 2) for i in range(0, len(whole), 8)), *self.control))
+                self.state = "idle"
+
+    def addressed(self):
+        first = lambda i, k: int("".join(map(str, self.bits[i:i + k])), 2)
+        if len(self.bits) < 8 or first(0, 4) != 15:
+            return len(self.bits) >= 8 and first(0, 4) in (0, self.prefix)
+        return len(self.bits) >= 32 and first(8, 20) in (0, 0xABC00 + self.prefix)
+
+
+async def mbus(bench):
+    w = await bench.open(program("mbus"), modes={2: "in", 3: "in"})
+    ring = [RingMember(w, 2), RingMember(w, 3, room=5), RingMember(w, 4)]
+    for a, b in zip(ring, ring[1:]):
+        a.after = b.input
+    whole = True
+
+    def back(t, data, clock):
+        w.drive(2, data if whole else 1, t)
+        w.drive(3, clock, t)
+
+    def wire(w, t, pin, level):
+        if pin < 2:
+            ring[0].input(t, level if pin == 0 else w.level(0, t), level if pin == 1 else w.level(1, t))
+    ring[-1].after = back
+    w.watch(wire)
+
+    async def ask(message, answer):
+        n = len(w.words[0])
+        w.send([len(message)] + big(message))
+        await w.play(len(message) * 25e-6 + 100e-6 + 5 * w.latency, until=lambda: len(w.words[0]) > n)
+        await w.play(5e-6)
+        assert w.words[0][n:] == [answer], message.hex()
+    query, write, long = bytes([0x47]), bytes([0x25, 0x01, 0xFE, 0x5A]), bytes([0x31, *range(0x80, 0x90)])
+    full, nobody, everybody = bytes.fromhex("f0abc041 99"), bytes([0x51, 0x80]), bytes([0x08, 0x33])
+    received = 2
+    for message in (query, write, full, everybody):
+        await ask(message, len(message) * 8 << 8 | received)
+    await ask(nobody, 16 << 8 | 3)
+    for member in ring:
+        assert member.messages == [(m, 1, 0) for m in (query, write, full, everybody)] + [(nobody, 1, 1)]
+        member.messages.clear()
+    await ask(long, 52 << 8 | 1)                                       # five bytes have room, and the third bit of the sixth stops it
+    assert ring[1].messages[0][1:] == ring[2].messages[0][1:] == (0, 1) and ring[1].messages[0][0] == long[:6]
+    ring[1].priority = True                                            # the one behind it sees only the pulses that it passes on
+    await ask(write, 4)
+    ring[1].priority = False
+    assert all(member.messages[1][1:] == (0, 0) for member in ring)
+    await ask(write, 4 * 8 << 8 | received)
+    whole = False
+    await ask(write, 5)
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
-         "hdlc": hdlc, "van": van, "can_fd": can_fd}
+         "hdlc": hdlc, "van": van, "can_fd": can_fd,
+         "mbus_meter": mbus_meter, "mbus": mbus}
