@@ -23,11 +23,31 @@ def test_every_case_can_be_shown():
         assert case["pins"] and (ROOT / "programs" / f"{case['file']}.s").exists()
 
 
-@pytest.mark.parametrize("case", [c for c in bridge.CASES.values() if c.answers is not None], ids=repr)
-def test_answers(case):
+def test_every_program_is_on_the_page():
+    cases = json.loads(bridge.cases())
+    assert {case["file"] for case in cases} == {p.stem for p in (ROOT / "programs").glob("*.s")}
+    assert len({case["name"] for case in cases}) == len(cases)
+
+
+@pytest.mark.parametrize("name", bridge.TESTS)
+def test_whole_test(name):
+    source = (ROOT / "programs" / f"{name}.s").read_text()
+    got = json.loads(bridge.run(name, source, "[]", "{}", patience=2))
+    assert not got["complaint"] and got["end"] > 0
+
+
+def test_a_test_notices_a_wrong_program():
+    source = (ROOT / "programs" / "arinc429.s").read_text()
+    changed = source.replace("baud(RATE)", "baud(RATE) * 11 / 10")
+    assert changed != source and json.loads(bridge.run("arinc429", changed, "[]", "{}"))["complaint"]
+
+
+@pytest.mark.parametrize("name", [name for name, c in bridge.CASES.items() if c.answers is not None])
+def test_answers(name):
+    case = bridge.CASES[name]
     source = (ROOT / "programs" / f"{case.runs or case.name}.s").read_text()
     for key, value in case.settings.items():
         source = re.sub(rf"(?m)^\.equ {key} .*$", f".equ {key} {value}", source)
-    got = json.loads(bridge.run(case.name, source, json.dumps(case.words), "{}"))
+    got = json.loads(bridge.run(name, source, json.dumps(case.words), "{}"))
     assert not got["flags"] and not got["complaint"]
     assert ([x for t, *x in got["answers"] if t == 0] or [[]])[0] == case.answers

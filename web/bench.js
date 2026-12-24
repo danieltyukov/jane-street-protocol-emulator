@@ -188,7 +188,7 @@ function words() {
 }
 async function run(keep) {
   if (busy) { again = true; return; }
-  let sent; try { sent = words(); } catch (e) { return say(e.message, true); }
+  const test = !current.words; let sent = []; if (!test) try { sent = words(); } catch (e) { return say(e.message, true); }
   const shift = +$("skew").value, pin = $("skewpin").value;
   busy = true; $("run").disabled = true; $("stop").hidden = false; say("Running");
   const started = performance.now();
@@ -202,13 +202,16 @@ async function run(keep) {
   const untouched = $("source").value === original && $("words").value === given;
   const wrong = untouched && current.answers && String((got.answers.find(a => a[0] === 0) || []).slice(1)) !== String(current.answers);
   $("answers").classList.toggle("bad", !!wrong);
-  const complaint = wrong ? " A bit was misread: the answer is wrong." : got.complaint ? ` The device complains: ${got.complaint}` : "", flags = got.flags.length ? ` Flags: ${got.flags.join(", ")}.` : "";
-  say(`${span(got.end)} of signal in ${((performance.now() - started) / 1000).toFixed(1)} s.${flags}${complaint}`, !!(flags || complaint));
+  if (test) $("words").value = hex(got.sent);
+  const complaint = wrong ? " A bit was misread: the answer is wrong." : got.complaint ? ` ${test ? "The test fails" : "The device complains"}: ${got.complaint}` : "";
+  const flags = got.flags.length && (!test || complaint) ? ` Flags: ${got.flags.join(", ")}.` : "", verdict = !test || complaint ? "" : got.whole ? " The test passes." : " The test goes on for longer than this.";
+  say(`${span(got.end)} of signal in ${((performance.now() - started) / 1000).toFixed(1)} s.${verdict}${flags}${complaint}`, !!(flags || complaint));
   $("answers").textContent = got.answers.length ? got.answers.map(([t, ...ws]) => `thread ${t}: ` + ws.map(w => "0x" + w.toString(16).padStart(8, "0")).join(" ")).join("\n") : "None";
   if (same) { if (pointer) { const wave = got.waves[pointer.pin], i = after(wave, pointer.t); point(pointer.pin, [i - 1, i].filter(j => j >= 1 && j < wave.length / 2).sort((a, b) => Math.abs(wave[2 * a] - pointer.t) - Math.abs(wave[2 * b] - pointer.t))[0]); } draw(); }
   else { pointer = null; $("readout").textContent = matchMedia("(pointer: coarse)").matches ? "Tap an edge to read its time. Drag to move, pinch to zoom." : "Point at an edge to read its time. Drag to move, scroll to zoom."; $("all").click(); }
   if (again) { again = false; run(true); }
 }
+const hex = list => list.map(w => w > 9 ? "0x" + w.toString(16) : w).join(" ");
 async function choose(name) {
   current = cases.find(c => c.name === name) || cases[0];
   $("case").value = current.name;
@@ -216,12 +219,12 @@ async function choose(name) {
   if (error) return say(error, true);
   original = Object.entries(current.settings).reduce((s, [k, v]) => s.replace(new RegExp(`^\\.equ ${k} .*$`, "m"), `.equ ${k} ${v}`), source);
   $("source").value = original;
-  $("words").value = given = current.words.map(w => w > 9 ? "0x" + w.toString(16) : w).join(" ");
+  $("words").value = given = hex(current.words || []); $("words").readOnly = !current.words;
   $("skewpin").replaceChildren(...Object.entries(current.pins).map(([p, n]) => new Option(n, p)));
   $("skew").value = 0; $("skewed").textContent = "0 ns"; ghost = null;
-  $("judge").textContent = current.decoder ? `What sigrok's decoder for ${current.decoder} must read` : "What to try";
+  $("judge").textContent = current.decoder ? `What sigrok's decoder for ${current.decoder} must read` : current.words ? "What to try" : "What this test does";
   $("expect").textContent = current.expect.join("\n");
-  $("expectnote").textContent = !current.decoder ? "" : "From the tests, for the program and the words as they are given here.";
+  $("expectnote").textContent = current.decoder ? "From the tests, for the program and the words as they are given here." : current.words ? "" : "It sends the words itself. Change the program or shift a pin, and see whether it still passes.";
   run(false);
 }
 $("run").onclick = () => { ghost = null; run(true); };
@@ -238,7 +241,9 @@ draw();
 const begin = () => launch().then(got => {
   if (got.error) return say(got.error, true);
   cases = got.cases;
-  $("case").replaceChildren(...cases.map(c => new Option(c.name.replaceAll("_", " "), c.name)));
+  const group = (label, list) => { const g = document.createElement("optgroup"); g.label = label; g.append(...list.map(c => new Option(c.name.replaceAll("_", " "), c.name))); return g; };
+  const byName = (a, b) => a.name.localeCompare(b.name), [margins, ...rest] = cases;
+  $("case").replaceChildren(group("Find a device's limits", [margins]), group("One transfer, with words you can change", rest.filter(c => c.words).sort(byName)), group("A whole test, with its device", rest.filter(c => !c.words).sort(byName)));
   for (const id of ["case", "run", "source", "words", "skew", "skewpin", "unskew"]) $(id).disabled = false;
   choose(cases.some(c => c.name === location.hash.slice(1)) ? location.hash.slice(1) : "spi_margins");
 });

@@ -249,7 +249,8 @@ i.chip { font-style: normal; }
       <canvas id="bit" aria-hidden="true"></canvas>
       <p id="verdict" aria-live="polite"></p>
       <p id="why"></p>
-      <p class="quiet">The blue band ends where the codec's setup or hold time is no longer met. Those two numbers are what the measurement finds.</p>
+      <p class="quiet">The blue band ends where the codec's setup or hold time is no longer met. Those two numbers are what the measurement finds.
+      In three seconds the chip fills in <a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/fpga/README.md#what-was-measured">the codec's whole SPI timing table</a>.</p>
     </div>
   </div>
 </section>
@@ -303,6 +304,7 @@ to read its time, change the program, or shift a pin and watch the device fail.<
 <section aria-labelledby="morehead">
   <h2 id="morehead">How it is made and checked</h2>
   <ul class="more">
+    <li><a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/writeup.md">In ten minutes</a><p>The idea, the measurement, the verification and the limits.</p></li>
     <li><a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/architecture.md">Architecture</a><p>How the chip queues, places and times edges.</p></li>
     <li><a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/isa.md">Instruction set</a><p>Every instruction and register.</p></li>
     <li><a href="https://github.com/danieltyukov/jane-street-protocol-emulator/blob/main/docs/protocols.md">Protocols</a><p>Each program, and who judges it.</p></li>
