@@ -17,6 +17,7 @@ when it should: the broken versions below are part of the test suite.
 | Can the placer ever go wrong? | Proof, for any sequence of requests | `test/formal` |
 | Are the latches safe? | Proof that the latch storage equals a register file, for any writes and any clock | `test/formal` |
 | Does the mapped netlist still work? | The same chip tests on the gates | `make test-gl` |
+| Does it still work with the delays of the finished layout? | Chip tests on the routed netlist with the extracted delay of every cell and wire, at three corners | `make test-routed` |
 | Does it work outside a simulator? | The same RTL on an FPGA, talking to a chip we did not make | [`fpga/`](../fpga/README.md) |
 
 ## Random programs
@@ -63,6 +64,17 @@ Since then there is a second description of what the bit engine puts on the line
 the first: it writes a word down as a list of bits, inserts the stuffed ones, and only then draws the levels. The old model
 fails 27 of its 300 tests.
 
+## With the delays of the finished layout
+
+The routed netlist is simulated with the delay of every cell and wire, extracted at the fast, typical and slow corner. The delay lines
+are then 63 real cells per line, no longer a model. All 76 chip tests that can run on a netlist pass at all three corners. The
+other 20 jump ahead in time by setting the clock counter, and need the RTL.
+
+Five tests failed at first. Two of them showed a limit at the fast corner that no document mentioned ([below](#what-the-tests-found)).
+One had stopped before the answer came. In the last two, the model of an I2C device refused a clock that was low for 0.16 ns less
+than 1.3 us, the shortest time the bus allows and exactly what the programs ask for. An edge can be off by one delay step, so the
+model now allows one.
+
 ## Proofs
 
 The edge placer has two delay lines per pin and must never retune a line while an edge is inside it. Proved for
@@ -86,12 +98,12 @@ A proof is only as good as its ability to fail, so six broken versions are prove
 | the latches take their data a clock early | `a_same` |
 | the latches open while the clock is low | `a_same` |
 
-The unit benches of the placer and the timer have 15 broken versions of their own, listed in `test/unit/run.sh`.
+The unit benches have 17 broken versions of their own, listed in `test/unit/run.sh`.
 
 ## Judges we did not write
 
 A transmitter and a receiver by the same author can share a misunderstanding. So the receiver of this project is never
-the judge of its transmitter. 55 test signals go to the decoders of the
+the judge of its transmitter. 57 test signals go to the decoders of the
 sigrok project, which were written for logic analysers and know nothing of this chip, and their readings are compared
 word for word: `ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process` has to come out of the SD
 card program's wire. Where the protocol is a conversation, a model of the other device answers and checks the rules
@@ -101,27 +113,39 @@ That a judge can say no is tested too: a UART receiver 12 % off the rate must re
 
 ## What the tests found
 
-Some of the defects these methods exposed, all of them fixed:
+Four of the defects these methods exposed, all of them fixed:
 
 - A transfer with stuffed bits and a clock pin that returns to rest could go on for ever. After the last bit the clock pin needs
   one more slot, and in that slot the engine still worked out whether a stuffed bit was due, from a data bit that did not exist.
-  A word that ended one bit short of the limit then never ended. Hundreds of programs had passed before. It came to light
-  when the generator was made stronger because of small mistakes it had not noticed.
+  Hundreds of programs had passed before. It came to light when the generator was made stronger because of small mistakes it
+  had not noticed.
 - An edge that left late could go unreported. An action that had waited past its time was given the present time instead,
   and with a pin skew of almost four clocks that looked punctual again.
 - The placer assumed that the clock is high for half of its period. On the FPGA it was 43 %, which moved every
   edge launched on the falling clock edge by almost 2 ns. Now the calibration measures it.
-- The decoder for the SD card stayed silent because the program read the card without giving it clock pulses.
-- The Ethernet receiver looked one word too far when a frame was bad. In the simulated chip that word had never been
-  written and was unknown, which the reference model, whose memory starts with zeros, could not show.
-- The calibration left an edge timer connected to pin 0, so the first program that timed edges on another pin saw those of
-  pin 0. Only the chip tests that calibrate first and then receive could notice.
-- The reference model lost an input edge that arrived in the very clock in which its thread stopped, and the chip did not. One
-  of 300 random programs did that.
-- On the FPGA, at 40 MHz, `programs/i2c_controller.s` read and wrote the right data and still raised the `late` flag: two of its data
-  edges came up to 14 clocks after their time. The bus allows that, so no data was wrong. The program now leaves more room.
-- The first S/PDIF program could not prepare its samples in time on one thread. The `late` flag said so before any
-  decoder did. It now uses two threads.
+- The simulation with the finished layout's delays failed two tests at the fast corner: with a clock that is high for 37 or 62 % of the
+  time, some edges came 1 ns early. There the 63 steps of a line end before the longer half of the clock does. Now the calibration
+  reports how much is missing, and [architecture.md](architecture.md#calibration) says when it happens.
+
+They also corrected the documentation. It allowed 30 loads from memory in a row on all four threads. That is right while the host
+writes, but a read has only 8 idle bits to fetch its first word, enough for 14. Both limits are now given, and a test holds the
+chip to them. And on the FPGA, at 40 MHz, `programs/i2c_controller.s` moved the right data and still raised the `late` flag: two
+data edges came up to 14 clocks after their time. The bus allows that, but the program now leaves more room.
+
+## Tools
+
+All of them are open source, and `make setup` or the README says where they come from.
+
+| Tool | What it does here |
+|---|---|
+| cocotb 2.1 and pytest | the tests of the chip and of the reference model |
+| Icarus Verilog | simulates the RTL under the tests and the random programs. Version 13 also the netlists, and the routed one with its delays |
+| Verilator | lint |
+| SymbiYosys with Z3 | the proofs |
+| sigrok-cli | independent protocol decoders |
+| Yosys | maps the design to cells for the area report and the netlist tests |
+| LibreLane 3.1 (OpenROAD, KLayout, Magic, Netgen) | the layout, its timing, the design rules, layout against netlist |
+| openXC7 (Yosys, nextpnr) and openFPGALoader | build and load the FPGA version |
 
 ## What is not verified
 

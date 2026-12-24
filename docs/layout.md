@@ -13,7 +13,7 @@ because each of them cost at least one failed layout.
 | Hold, 1.32 V and -40 C | met, with 0.11 ns to spare |
 | Signals slower than the library recommends | 2, at the slow corner |
 | Layout against netlist | equal |
-| Tiny Tapeout's precheck | all 10 checks pass |
+| Tiny Tapeout's precheck | all 10 checks pass, [also on GitHub](https://github.com/danieltyukov/jane-street-protocol-emulator/actions/runs/51634894508) |
 | Power, estimated | 19 mW |
 
 The [project's page](https://danieltyukov.github.io/jane-street-protocol-emulator/) shows it, down to the transistors of one delay line.

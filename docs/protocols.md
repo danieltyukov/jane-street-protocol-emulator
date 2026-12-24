@@ -1,7 +1,7 @@
 # Protocols
 
-Every protocol is a program in [`programs/`](../programs). The hardware has no notion of any of them. The first lines
-of each file say which pins it uses and what the host words mean.
+Every protocol is a program in [`programs/`](../programs). The hardware knows line codes, bit stuffing and
+checksums, and no protocol: 47 of the 61 programs use none of the three. The first lines of each file say which pins it uses and what the host words mean.
 
 "Judged by" is who decides in the tests whether the signal is right. sigrok's decoders are written by other people for
 use with logic analysers; the device models follow the data sheet of the part they stand for. The receiver of this
@@ -29,10 +29,10 @@ MCS-48 need more wires than the chip has.
 | Parallel output with a strobe | `parallel` | sender | sigrok `parallel` |
 | 1-Wire | `onewire` | bus master | sensor model, sigrok `onewire_network` |
 | CAN 2.0A, 500 kbit/s, with arbitration and acknowledge | `can` | node | sigrok `can`, a rival node that wins the arbitration |
-| USB low speed, 1.5 Mbit/s: a mouse | `usb_mouse` | device | a computer's port that resets it, gives it an address, reads its descriptors and asks for movements, with the bit rate 1.5 % off either way and the answers due within 6.5 bits; sigrok `usb_request` |
+| USB low speed, 1.5 Mbit/s: a mouse | `usb_mouse` | device | model of a computer's port that resets it, gives it an address, reads its descriptors and asks for movements, with the bit rate 1.5 % off either way and the answers due within 6.5 bits; sigrok `usb_request` |
 | USB low speed, single packets | `usb_ls_tx` | sender | sigrok `usb_packet` |
 | USB Power Delivery | `usb_pd` | both messages of an exchange | sigrok `usb_power_delivery` |
-| Ethernet 10BASE-T | `ethernet_rx` | receiver, frames up to 900 bytes | another station that loses up to 16 bits of the preamble, moves each edge by up to 12 ns, is 0.01 % off the rate, and sends link pulses and spoiled frames in between |
+| Ethernet 10BASE-T | `ethernet_rx` | receiver, frames up to 900 bytes | model of another station that loses up to 16 bits of the preamble, moves each edge by up to 12 ns, is 0.01 % off the rate, and sends link pulses and spoiled frames in between |
 | Ethernet 10BASE-T | `ethernet_tx` | sender | Manchester receiver that checks the frame and its 32-bit checksum |
 | MDIO | `mdio` | controller | PHY model, sigrok `mdio` |
 | LPC bus of PC boards | `lpc` | host | I/O port models with and without wait states, an address where nobody answers; sigrok `lpc` for reading |
@@ -95,7 +95,7 @@ from the host.
 
 ## Writing one
 
-`programs/wiegand.s` is among the shortest. A bit is a 50 us pulse on one of two wires, every 2 ms:
+Wiegand, the bus of door card readers, shows the idea. A bit is a 50 us pulse on one of two wires, every 2 ms:
 
 ```
         pin  1, 0        ; low now, at T
@@ -106,3 +106,24 @@ from the host.
 
 The numbers in the source are the numbers in the standard. There is no loop to tune and nothing to count, and the
 same source works at another clock rate after changing the `.clock` line.
+
+Three steps make it a protocol of this project:
+
+1. Put the program in `programs/`. `PYTHONPATH=tools python -m vernier.asm programs/wiegand.s` lists its machine
+   code or says what is wrong with it.
+2. Add a line to [`test/protocols/decoded.py`](../test/protocols/decoded.py): the words the host sends, which pin is which wire, and
+   what a sigrok decoder has to read from them. If the program talks to a device, write that device in
+   [`devices.py`](../test/protocols/devices.py) and a test next to the others in [`buses.py`](../test/protocols/buses.py).
+3. `make model` runs it on the reference model, and `make check` on the chip as well, from the same line.
+
+## Several at once
+
+Programs are written for thread 0 and pin 0. `link` in [`tools/vernier/asm.py`](../tools/vernier/asm.py) puts several on one chip: it
+gives each its own threads and its own part of the memory, and pin numbers are set from outside:
+
+```sh
+PYTHONPATH=tools python -m vernier.asm programs/i2c_controller.s programs/spi_controller.s:MOSI=2,SCK=3,MISO=4,CS=5 \
+    programs/uart_tx.s:TX=6 programs/ws2812.s:PIN=7
+```
+
+[`together.py`](../test/protocols/together.py) runs these four at the same time, on all eight pins, and judges each as if it were alone.

@@ -50,7 +50,7 @@ first word of a read may be an old one (at the highest clock for reading; a slow
    but below about 36 MHz (at the typical corner) the delay lines are shorter than half a clock, and edges between clocks lose their accuracy.
 2. Read address `800`. It returns `564e5231`.
 3. Calibrate. `Host.calibrate` in `tools/vernier/host.py` does it, and needs nothing connected.
-4. Assemble and load a program, for example `python -m vernier.asm programs/uart_tx.s` in `tools`, set the pin
+4. Assemble and load a program, for example `python -m vernier.asm ../programs/uart_tx.s` in `tools`, set the pin
    modes, start the thread, and send it words. `uart_tx` sends each as a character at 115200 baud on `uio[0]`.
 
 On the Tiny Tapeout demo board `tools/vernier/demoboard.py` does steps 1 to 4 from a PC. The board needs nothing but Tiny

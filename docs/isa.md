@@ -14,10 +14,6 @@ The assembler, the reference model and the RTL are written from this page.
 0.28 s, so two times are compared by the sign of their difference and must be less than 0.14 s apart. Longer
 pauses are made of several `wait`s.
 
-How long a thread waits for the host or for another thread is not in the program's hands. So `pop`, `push` and `await` take a T
-along that has fallen more than 2^30 (70 ms) behind: it becomes the present minus 2^29 (35 ms). However long the wait was, T is
-then in the past, older edges are gone, `sync` opens a new lead, and an action without one is late and says so.
-
 **A start** gives a thread its address and nothing else. Registers, settings, checksum and T stay as they are, bits and edges
 half done and a `signal` that nobody waited for are forgotten, and T counts as passed until the program sets it, usually with `sync`. `Host.load` clears registers and
 settings, so that a program does not depend on what ran before it.
@@ -148,6 +144,13 @@ the bits going out (0 to 2 and 4 to 7) also until the thread's queue is empty.
 |---|---|
 | `mode` | 0 input, 1 push-pull, 2 open drain, 3 push-pull while the output of the neighbour pin (0 with 1, 2 with 3 and so on) is high and off while it is low. The neighbour can itself be an input, or drive the direction pin of a line driver |
 | `skew` | signed, up to 4 clocks either way in 1/256 clock. Moves every edge of the pin. The running program does not notice |
+
+## Long waits
+
+T wraps, so a T more than 0.14 s behind the clock would look like the future. A program knows how long its own pauses are, but not how
+long it will wait for the host or for another thread. So `pop`, `push` and `await` take a T along that has fallen more than 2^30
+(70 ms) behind: it becomes the present minus 2^29 (35 ms). However long the wait was, T is then in the past, older edges are gone,
+`sync` opens a new lead, and an action without one is late and says so.
 
 ## What can go wrong, and how it shows
 

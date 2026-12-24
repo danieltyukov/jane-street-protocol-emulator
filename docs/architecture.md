@@ -2,9 +2,9 @@
 
 ## The idea
 
-A protocol is a list of edges and the times they happen. On most programmable I/O engines time is a side
-effect: an edge happens when an instruction executes, so its position is a whole number of clock cycles and
-depends on the code around it.
+A protocol is a list of edges and the times they happen. On the programmable I/O of a
+microcontroller, such as the PIO of an RP2040, time is a side effect: an edge happens when an instruction executes, so its
+position is a whole number of clock cycles and depends on the code around it.
 
 On Vernier time is a number. A program says "drive this pin low at time T", where T counts clock cycles in steps
 of 1/256. The request waits in a queue, and hardware places the edge at T, between two clock edges when
@@ -12,8 +12,8 @@ needed. Inputs work the same way in reverse: an edge arrives as a number, the ti
 
 Two things follow:
 
-1. **Any bit rate, without accumulated error.** 115200 baud at 60 MHz is 520.83 cycles per bit. The program
-   adds 520.83, not 521.
+1. **Bit rates need not divide the clock.** 115200 baud at 60 MHz is 520.83 cycles per bit. The program
+   adds 520.83, not 521, which leaves the rate 2.5 parts per million off.
 2. **The chip can measure the device it talks to.** Every pin has a skew register that shifts all its edges.
    Sweeping it while an unchanged program runs shows how much setup and hold time the other device really
    needs, for any protocol, in steps well below a clock cycle.
@@ -27,7 +27,7 @@ Two things follow:
 
 | Block | File | What it does |
 |---|---|---|
-| Four threads | `vn_core.v` | One pipeline that takes the threads in turn, so each runs one instruction every four clocks and none can disturb another's timing |
+| Four threads | `vn_core.v` | One pipeline that takes the threads in turn, so each runs one instruction every four clocks and none can disturb another's timing. Only a pin they share can hold one up, and that raises a flag |
 | Bit engine, sending | `vn_core.v`, `vn_pins.v` | Turns `send` into one timed action per bit: line codes, a clock pin, bit stuffing, CRC |
 | Bit engine, receiving | `vn_rx.v` | Samples at computed times, follows the sender's clock, removes stuffed bits, feeds the CRC. Holds the queue of timed edges |
 | Pin stage | `vn_pins.v` | A queue of three actions per thread, merged into one queue of four edges per pin, where the skew is added |
@@ -38,7 +38,8 @@ Two things follow:
 | Host port | `vn_host.v` | SPI target: load, start, stop, exchange words, set skew, read flags |
 
 The host is whatever loads the programs: a microcontroller, the demo board's RP2350, or a PC. The chip does the
-protocol; the host decides what to say.
+protocol; the host decides what to say. The port holds one word for the threads at a time, so a word that waits for a busy
+thread also holds up the words behind it. A host that serves several threads asks which of them has room first.
 
 ## How a thread keeps time
 
@@ -49,9 +50,6 @@ Each thread has a time cursor T.
 - `edge` waits for an input edge, returns its time and sets T to it. A reply "3.2 us after the clock
   falls" is then exact, however long the thread took to notice the edge.
 - `send` and `recv` hand a word to the bit engine, starting at T, and move T past it.
-
-A T that lies more than half the range of the counter behind, 0.14 s, would look like the future. Only a wait for the host or
-for another thread can take that long without the program knowing, so there the hardware keeps T within reach of the present.
 
 If an action reaches the pin stage too late to happen on time, it still happens, but never in silence: the
 thread's late flag is set and the host can read which action it was. [isa.md](isa.md) has every instruction.

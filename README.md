@@ -2,8 +2,8 @@
 
 # Vernier
 
-A chip that speaks hardware protocols from firmware, and can place and time every edge **between** its clock
-cycles. An entry for the Jane Street
+A chip that speaks hardware protocols from firmware: four small processors that share eight pins, and that can place and
+time every edge **between** two clock cycles. An entry for the Jane Street
 [protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), for IHP's
 130 nm CMOS5L process through Tiny Tapeout, 8x4 tiles.
 
@@ -16,8 +16,8 @@ Drawn from the layout file the chip is made from.
 
 ## Why time is a number here
 
-On most programmable I/O engines an edge happens when an instruction runs. A Vernier program says *when* an edge has to
-happen, in steps of 1/256 clock, and hardware puts it there:
+On the programmable I/O of a microcontroller, such as the PIO of an RP2040, an edge happens when an instruction runs. A Vernier
+program says *when* an edge has to happen, in steps of 1/256 clock, and hardware puts it there:
 
 ```
         pin  1, 0        ; low now, at T
@@ -30,9 +30,10 @@ happen, in steps of 1/256 clock, and hardware puts it there:
   <img src="docs/img/edge_light.svg" alt="An edge asked for at 2.73 clocks leaves on the falling clock edge at 2.5 and takes 17 delay steps more, so the pin changes at 2.73.">
 </picture>
 
-- Any bit rate works at any clock, without rounding errors that add up.
+- Bit rates need not divide the clock. 115200 baud from 60 MHz comes out within 3 parts per million.
 - The numbers in a program are the numbers in the protocol's standard. There are no delay loops to count.
-- Four threads run side by side and cannot disturb each other's timing.
+- Four threads run side by side and cannot disturb each other's timing, unless they share a pin. One of the tests has the chip be an I2C
+  controller, an SPI controller, a UART and a driver for a light strip, all at once.
 - An action that comes too late raises a flag. It is never late in silence.
 - **The chip can measure what it talks to.** A register shifts all edges of a pin while the program runs unchanged. Move the
   data towards the clock until the other device misreads, and you have its real setup and hold time.
@@ -47,19 +48,37 @@ program is the ordinary SPI controller:
 
 The clock period of the design in this test was 25 ns, more than the whole width of the figure.
 
-## What it speaks
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/blocks_dark.svg">
+  <img src="docs/img/blocks_light.svg" alt="Block diagram. Programs in instruction memory run on four threads. Their timed actions go through the pin stage to eight edge placers and the pins. Four edge timers send the times of input edges back to the threads.">
+</picture>
 
-61 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
-controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SWIM, PDI, SD card, Microwire, LPC,
-Modbus, DMX512, DALI, HDMI CEC, I2S, AC '97, S/PDIF, TDM audio, displays, WS2812, PS/2, infrared and radio remotes, Wiegand,
-three kinds of identity tags, contactless cards, Qi, servos and stepper motors, a humidity sensor, two game controllers, the
-Commodore 64's disk drive bus, Morse code and the German time signal.
+## Reprogrammed after the hardware was written
 
-The list is not our own choice: the sigrok project has decoders for some fifty protocols that run over bare wires, and every
-one that fits on eight pins has a program here that its decoder reads correctly. A test compares the two lists.
-The last 28 programs, with the USB mouse and the Ethernet receiver among them, were written after the instruction
-set was fixed, and none of them needed a change to it.
-[docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
+The hardware knows line codes, bit stuffing and checksums, and no protocol. Everything else is a program:
+
+- **61 programs**, in the families below. 47 of them use none of the line codes, stuffing or checksums.
+- **The last 28 were written without touching the RTL**: [the USB mouse](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e200843),
+  [the Ethernet receiver](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/a0e6e33), [ten more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/ba57a37) and
+  [sixteen more](https://github.com/danieltyukov/jane-street-protocol-emulator/commit/e098a5d). The RTL changed after that for speed and to fix defects, never to make a
+  protocol possible.
+- **The list is not our own choice.** The sigrok project has decoders for some fifty protocols that run over bare wires, and
+  every one that fits on eight pins has a program here. sigrok reads each of them correctly, and
+  [a test](test/model/test_coverage.py) compares the two lists.
+- **Programs are small.** The middle one of the 61 has 39 instructions, and the largest, the USB mouse, 205. The memory holds 512.
+  52 of the programs need only one of the four threads.
+
+| Family | Examples |
+|---|---|
+| Computers and networks | **USB low-speed mouse, 10BASE-T Ethernet sent and received**, USB Power Delivery, LPC, MDIO, PS/2, SD card |
+| Chip to chip | SPI and I2C as controller and as target, 1-Wire, Microwire, parallel bus, displays, WS2812 |
+| Vehicles and industry | **CAN with arbitration**, FlexRay, LIN, Modbus, DMX512, DALI, stepper motors, servos |
+| Debug and programming | JTAG, SWD, SWIM, PDI |
+| Sound and picture | I2S, TDM, **AC '97, where the sound chip makes the clock**, S/PDIF, HDMI CEC |
+| Radio, light and cards | infrared and radio remotes, contactless cards, three kinds of identity tags, Wiegand, Qi charging |
+
+[docs/protocols.md](docs/protocols.md) lists all of them and says who judges each in the tests: a decoder written by others, or a
+model of the device at the other end. What does not fit are buses of more than eight wires and bits shorter than about four clocks.
 
 ## Run one now
 
@@ -78,7 +97,7 @@ device misreads. `make web` serves the same page locally.
 |---|---|
 | Design | complete: 47,558 cells and two memories on 1724 x 711 um |
 | Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
-| Tests | 486 on the reference model, 96 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 97 on the chip. On the reference model 153 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 
 ## Try it
@@ -89,11 +108,11 @@ the CMOS5L flip-flops unknown). sigrok-cli adds the independent decoders. Set `I
 
 ```sh
 make setup       # once: support tools, Python environment, cell library
-make model       # every protocol program on the reference model, a minute
+make model       # every protocol program on the reference model, two minutes
 make -j4 check   # everything
 ```
 
-To write a program, start from one in [`programs/`](programs) and [the instruction set](docs/isa.md). On hardware,
+To write a program, start from [Writing one](docs/protocols.md#writing-one) and [the instruction set](docs/isa.md). On hardware,
 [`tools/vernier/host.py`](tools/vernier/host.py) calibrates the chip, loads a program and exchanges words with it. It reaches the
 chip through the Tiny Tapeout demo board ([`demoboard.py`](tools/vernier/demoboard.py)) or, on the FPGA, through JTAG
 ([`jtag.py`](tools/vernier/jtag.py)).
