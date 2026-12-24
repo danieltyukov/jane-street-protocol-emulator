@@ -56,7 +56,7 @@ The unit benches of the placer and the timer have 13 broken versions of their ow
 ## Judges we did not write
 
 A transmitter and a receiver by the same author can share a misunderstanding. So the receiver of this project is never
-the judge of its transmitter. More than 40 test signals go to the decoders of the
+the judge of its transmitter. 55 test signals go to the decoders of the
 sigrok project, which were written for logic analysers and know nothing of this chip, and their readings are compared
 word for word: `ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process` has to come out of the SD
 card program's wire. Where the protocol is a conversation, a model of the other device answers and checks the rules

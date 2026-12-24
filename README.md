@@ -42,13 +42,28 @@ The clock period of the design in this test was 25 ns, more than the whole width
 
 ## What it speaks
 
-45 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
-controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SWIM, SD card, Microwire, LPC,
-Modbus, DMX512, DALI, HDMI CEC, I2S, S/PDIF, TDM audio, WS2812, PS/2, infrared and radio remotes, Wiegand, EM4100, T5577, Qi,
-servos, a quadrature encoder, a humidity sensor, two game controllers and the Commodore 64's disk drive bus.
-The last twelve, with the USB mouse and the Ethernet receiver among them, were written after the hardware was finished, and
+61 programs: a USB mouse that a computer can enumerate, Ethernet 10BASE-T in both directions, UART, MIDI, SPI and I2C (as
+controller and as target), 1-Wire, CAN, LIN, FlexRay, USB Power Delivery, MDIO, JTAG, SWD, SWIM, PDI, SD card, Microwire, LPC,
+Modbus, DMX512, DALI, HDMI CEC, I2S, AC '97, S/PDIF, TDM audio, displays, WS2812, PS/2, infrared and radio remotes, Wiegand,
+three kinds of identity tags, contactless cards, Qi, servos and stepper motors, a humidity sensor, two game controllers, the
+Commodore 64's disk drive bus, Morse code and the German time signal.
+
+The list is not our own choice: the sigrok project has decoders for some fifty protocols that run over bare wires, and every
+one that fits on eight pins has a program here that its decoder reads correctly. A test compares the two lists.
+The last 28 programs, with the USB mouse and the Ethernet receiver among them, were written after the hardware was finished, and
 none of them needed a change to it.
 [docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
+
+## Run one now
+
+**[danieltyukov.github.io/jane-street-protocol-emulator](https://danieltyukov.github.io/jane-street-protocol-emulator/web/)** runs
+the programs in the browser, on the reference model and with the test devices at the other end. Change a program, zoom in until
+single clocks are visible, and shift a pin's edges until the device misreads. `make web` serves the same page locally.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/web_dark.png">
+  <img src="docs/img/web_light.png" alt="The page with an SPI transfer: the data edge has been shifted to 3.4 ns before the clock edge, and the device's answer is wrong.">
+</picture>
 
 ## Status
 
@@ -56,7 +71,7 @@ none of them needed a change to it.
 |---|---|
 | RTL | complete, 684,000 um2 of cells, 56 % of the die, two SRAM macros |
 | Clock | 60 MHz |
-| Tests | 98 on the reference model, 43 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 136 on the reference model, 50 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
 | Layout | in progress |
 
@@ -68,7 +83,7 @@ the CMOS5L flip-flops unknown). sigrok-cli adds the independent decoders. Set `I
 
 ```sh
 make setup       # once: support tools, Python environment, cell library
-make model       # every protocol program on the reference model, half a minute
+make model       # every protocol program on the reference model, a minute
 make -j4 check   # everything
 ```
 

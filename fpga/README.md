@@ -34,7 +34,12 @@ test.
 </picture>
 
 White gaps next to the clock edge were not tested. This is one codec at room temperature, and no reason to ignore its
-data sheet.
+data sheet. The map was taken with an earlier build whose pin hardware is the same. With the final build `margins.py`
+found limits inside the same band at 6 to 10 MHz: at most 0.9 ns before the edge and 0.7 to 1.9 ns after it.
+
+**A mistimed write can go anywhere.** Its address is as likely to be misread as its data. In a second run of the map with the
+final build the codec fell silent at 5.8 MHz, on every register and at every rate, and stayed so until its power was removed. That run is not
+used here. Expect the same from other devices, and test on one that may be switched off.
 
 **The absolute position** of the band includes the difference between the two pins' paths through the FPGA, which the
 calibration does not see: a nanosecond or so. Its width does not depend on that.

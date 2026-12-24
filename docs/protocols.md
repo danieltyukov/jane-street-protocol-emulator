@@ -7,6 +7,11 @@ of each file say which pins it uses and what the host words mean.
 use with logic analysers; the device models follow the data sheet of the part they stand for. The receiver of this
 project is never the judge of its own transmitter.
 
+The list has gaps wherever its author did not think of a protocol, so somebody else's list decides what belongs on it: the
+decoders of sigrok that work on bare pins. Every one that names a protocol and fits on eight pins has a program here that it
+reads correctly. [`test_coverage.py`](../test/model/test_coverage.py) compares the two lists. GPIB and the buses of the Z80 and the
+MCS-48 need more wires than the chip has.
+
 | Protocol | Program | Role | Judged by |
 |---|---|---|---|
 | UART, 9600 to 3 M baud | `uart_tx`, `uart_rx` | both ends | model that samples like a receiver, sigrok `uart`; receiving with senders 3 % off |
@@ -16,8 +21,12 @@ project is never the judge of its own transmitter.
 | SPI flash, up to 400 kHz | `spi_flash` | target | controller model, sigrok `spiflash` |
 | I2C, 400 kHz, with clock stretching | `i2c_controller` | controller | memory model that checks the bus rules of fast mode, sigrok `i2c`, **the codec on the FPGA board** |
 | DS1307 clock chip | `i2c_controller` | controller | sigrok `ds1307` |
+| ST7735 colour display | `st7735` | controller | sigrok `st7735` |
+| TLC5620 digital to analog converters | `tlc5620` | controller | sigrok `tlc5620` |
 | I2C memory, 400 kHz | `i2c_memory` | target | controller model that checks the timing of every answer, sigrok `eeprom24xx` |
 | Microwire memory 93C66 | `microwire` | controller | memory model with write protection and a busy signal, sigrok `eeprom93xx` |
+| SDA2506 memory of old television sets | `sda2506` | controller | memory model that insists on 10 ms per erase or write, sigrok `sda2506` |
+| Parallel output with a strobe | `parallel` | sender | sigrok `parallel` |
 | 1-Wire | `onewire` | bus master | sensor model, sigrok `onewire_network` |
 | CAN 2.0A, 500 kbit/s, with arbitration and acknowledge | `can` | node | sigrok `can`, a rival node that wins the arbitration |
 | USB low speed, 1.5 Mbit/s: a mouse | `usb_mouse` | device | a computer's port that resets it, gives it an address, reads its descriptors and asks for movements, with the bit rate 1.5 % off either way and the answers due within 6.5 bits; sigrok `usb_request` |
@@ -30,32 +39,44 @@ project is never the judge of its own transmitter.
 | JTAG | `jtag` | host | sigrok `jtag`, model of a chip's identity register |
 | SWD | `swd` | host | sigrok `swd`, debug port model |
 | SWIM, the debug port of the STM8 | `swim` | host | model that wakes up only after the right pulses, sigrok `swim` |
+| PDI, the programming port of the ATxmega | `avr_pdi` | host | model that lets nobody read before the right key, sigrok `avr_pdi` |
+| AUD, the branch trace of the Hitachi SH | `aud` | processor | sigrok `aud` |
 | SD card, native command line | `sd_command` | host | card model through identification, sigrok `sdcard_sd` |
 | LIN | `lin` | commander | sigrok `lin` |
 | FlexRay static frame, 10 Mbit/s | `flexray` | sender | sigrok `flexray`, both checksums |
 | Modbus RTU on RS-485 | `modbus_rtu` | controller | sigrok `modbus`, line driver timing |
 | DMX512 | `dmx512` | controller | sigrok `uart` |
 | DALI | `dali` | controller | sigrok `dali` |
+| DSI, its predecessor | `dsi` | controller | sigrok `dsi` |
 | HDMI CEC, with acknowledge | `cec` | initiator | second device model, sigrok `cec` |
 | I2S | `i2s_tx` | sender | sigrok `i2s` |
 | TDM audio, eight channels at 48 kHz | `tdm_audio` | sender | sigrok `tdm_audio` |
+| AC '97 | `ac97` | PC side, reading and writing registers | sound chip model with a clock 0.02 % off, sigrok `ac97` |
 | S/PDIF | `spdif` | sender | sigrok `spdif` |
 | WS2812 light strips | `ws2812` | controller | sigrok `rgb_led_ws281x` |
 | PS/2 | `ps2_device` | keyboard | sigrok `ps2` |
 | Quadrature encoder | `quadrature` | encoder | sigrok `graycode` |
-| Model servos, four at once | `servo` | controller | every pulse and period measured, exact to 1/256 clock |
+| Model servos, four at once | `servo` | controller | every pulse and period measured, exact to 1/256 clock; sigrok `pwm` |
+| Stepper motor driver, with a ramp | `stepper_motor` | controller | sigrok `stepper_motor` |
+| Seven-segment display | `seven_segment` | driver | sigrok `seven_segment` |
+| Signature analysis after HP's 5004A | `signature` | the instrument | a board with a known signature, sigrok `signature` |
 | Infrared NEC, RC-5, RC-6 | `ir_nec`, `ir_rc5`, `ir_rc6` | remote control | sigrok `ir_nec`, `ir_rc5`, `ir_rc6` |
 | Remote control PT2262 | `rc_encode` | transmitter | sigrok `rc_encode` |
+| Data over a transmitter that is switched on and off | `ook` | transmitter | sigrok `ook` |
+| Morse code | `morse` | sender | sigrok `morse` |
+| DCF77, the German time signal | `dcf77` | transmitter | sigrok `dcf77`, a whole minute with its parity bits |
 | AM2302 humidity sensor | `am2302` | sensor | sigrok `am230x` |
 | Wiegand card reader | `wiegand` | reader | sigrok `wiegand` |
 | EM4100 identity tag | `em4100` | tag | sigrok `em4100` |
 | T5577 tag, writing | `t55xx` | reader | sigrok `t55xx` |
+| EM4305 tag, writing | `em4305` | reader | sigrok `em4305` |
+| Contactless cards, ISO 14443A | `miller` | reader to card | sigrok `miller` |
 | Qi wireless charging, receiver messages | `qi` | receiver | sigrok `qi` |
 | Nintendo game controller | `nes_gamepad` | controller pad | console model, sigrok `nes_gamepad` |
 | Sega Maple Bus (Dreamcast) | `maple_bus` | console | sigrok `maple_bus` |
 | Commodore serial bus (C64) | `iec` | computer | disk drive model that takes the last byte's signal, sigrok `iec` |
 
-## Two that need several threads
+## Three that need several threads
 
 **A USB device** has 6.5 bit times, 65 instructions, to answer a packet. In `usb_mouse` one thread does nothing else:
 it checks the address and the checksum and sends what the endpoint's block in data memory says. A second thread looks up
@@ -66,6 +87,11 @@ takes movements from the host.
 so that each has the other's 32 bits to store its own. Where the frame begins is only known after the preamble, so a third
 thread moves the stored words into place and checks them. For the checksum it sends the frame once more, to a pin that is an
 input: the bits pass the checksum unit and go nowhere. The byte at which the checksum comes out right is the end of the frame.
+
+**AC '97** has the sound chip make the clock: 12.288 MHz, less than five clocks of this chip per bit and never quite the rate it
+should be. `ac97` does not follow every edge. It looks at the clock for a moment in each frame, takes the time of one edge to a
+fraction of a clock, and places the 56 bits it needs of the next frame from there. A second thread listens and a third takes requests
+from the host.
 
 ## Writing one
 

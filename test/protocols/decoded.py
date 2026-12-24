@@ -6,13 +6,14 @@ run() plays one entry on the model or on the chip and returns the bench; decode(
 from protocols.bench import program
 from protocols.devices import (AvrTarget, CanRival, CecFollower, Follower, GameConsole, I2cTarget, IecDrive, LpcPort,
                                MicrowireMemory, OneWireSlave, Phy, SdCard, ShiftRegister, SwdTarget, SwimTarget,
-                               ethernet_frames, seconds, sigrok)
+                               Generator, PdiTarget, Sda2506, SoundChip, ethernet_frames, seconds, sigrok)
 
 
 class Case:
     def __init__(self, name, words, seconds, pins, decoder, annotation, expect, modes=None, device=None, answers=None,
-                 slow=False, start=0.0, first=None, runs=None, **settings):
-        """runs: the program, if it is not called like the case."""
+                 slow=False, start=0.0, first=None, runs=None, thread=0, sample=10, **settings):
+        """runs: the program, if it is not called like the case. thread: the one that gets the words. sample: ns between two
+        samples of the capture."""
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
 
     def __repr__(self):
@@ -37,6 +38,25 @@ def pull(pin, start, seconds):
 
 def words_of(data):
     return [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
+
+
+def signature_steps(data):
+    """A board under test: the gate opens with the first bit and closes after the last. The clock falls in mid-step."""
+    steps = [{0: 0, 1: 0, 2: 1, 3: 0}]
+    for i, bit in enumerate(data + [0, 0]):
+        steps += [{2: 1, 3: bit, 0: int(i < 4), 1: int(i >= len(data))}, {2: 0}]
+    return steps
+
+
+def signature_of(data):
+    register = 0
+    for bit in data:
+        register = register >> 1 | (bit ^ register & 1 ^ register >> 4 & 1 ^ register >> 7 & 1 ^ register >> 9 & 1) << 15
+    return register
+
+
+HP = {int(f"{i:04b}"[::-1], 2): c for i, c in enumerate("0123456789ACFHPU")}                # the letters HP chose
+BOARD = [[int(x) for x in f"{0x9E3779B97F4A7C15F39CC0605CEDC834:0128b}"], [1] * 40]
 
 
 CASES = [
@@ -113,15 +133,18 @@ CASES = [
          "CMD55 (APP_CMD): Next command is an application-specific command", "Reply: R1",
          "ACMD41 (SD_SEND_OP_COND): Send HCS info and activate the card init process", "Reply: R3",
          "CMD2 (ALL_SEND_CID): Ask card for CID number", "R2",
-         "CMD3 (SEND_RELATIVE_ADDR): Ask card for new relative card address (RCA)", "Reply: R6"], modes={0: "od"}, device=SdCard, slow=True,
+         "CMD3 (SEND_RELATIVE_ADDR): Ask card for new relative card address (RCA)", "Reply: R6"],
+         modes={0: "od"}, device=SdCard, slow=True,
          answers=[0x08, 0x1AA, 0x13, 0x37, 0x120, 0x83, 0x3F, 0xC0FF8000, 0xFF,
                   0x3F, *(int.from_bytes((SdCard.CID + b"\x25")[i:i + 4], "big") for i in range(0, 16, 4)),
                   0x03, 0x12340500, 0x21]),
     # A real tag repeats for as long as it has power. The decoder needs an edge on either side of a tag to read it.
     Case("em4100", [0x1A, 0x2B3C4D5E] * 3, 110e-3, dict(data=0), "em4100:data=data", "em4100=tag", ["Tag: 1A2B3C4D5E"],
          slow=True),
-    Case("qi", [0x101, 0x280, 0x103, 0x2FE], 90e-3, dict(qi=0), "qi:qi=qi", "qi=packets", ["Signal Strength: 128", "Checksum OK", "Control Error: -2", "Checksum OK"], slow=True),
-    Case("ir_rc6", [0x1040F], 100e-3, dict(ir=0), "ir_rc6:ir=ir", "ir_rc6=fields", ["Synchronisation", "Startbit", "Field: 0", "Toggle: 1", "Address: 04", "Data: 0F"], slow=True),
+    Case("qi", [0x101, 0x280, 0x103, 0x2FE], 90e-3, dict(qi=0), "qi:qi=qi", "qi=packets", [
+         "Signal Strength: 128", "Checksum OK", "Control Error: -2", "Checksum OK"], slow=True),
+    Case("ir_rc6", [0x1040F], 100e-3, dict(ir=0), "ir_rc6:ir=ir", "ir_rc6=fields", [
+         "Synchronisation", "Startbit", "Field: 0", "Toggle: 1", "Address: 04", "Data: 0F"], slow=True),
     Case("flexray", [0x3805 << 16 | 3 << 8 | 9, 0x11223344, 0x55660000], 200e-6, dict(ch=0), "flexray:channel=ch",
          "flexray=fields", ["Transmission start sequence", "FSS", "Reserved bit: 0", "Payload preamble indicator: 0",
          "Null frame indicator: data frame", "Sync frame indicator: 1", "Startup frame indicator: 1", "Frame ID: 5",
@@ -135,7 +158,8 @@ CASES = [
          BAUD=31250, slow=True),
     # symbols 0 1 f 0 0 0, then 0 0 0 0 0 1
     Case("rc_encode", [0b11_00_00_00_00_00_00_00_00_10_11_00], 260e-3, dict(data=0), "rc_encode:data=data",
-         "rc_encode=bit-0:bit-1:bit-f:bit-U:bit-sync", ["0", "1", "f"] + ["0"] * 8 + ["1", "Sync"], first=13, start=1e-6, slow=True),
+         "rc_encode=bit-0:bit-1:bit-f:bit-U:bit-sync", ["0", "1", "f"] + ["0"] * 8 + ["1", "Sync"],
+         first=13, start=1e-6, slow=True),
     # LOAD"$": listen, device 8; open channel 0; then the name, and unlisten
     Case("iec", [0x128, 0x1F0, 0x24, 0x253, 0x13F], 20e-3, dict(clk=0, data=1, atn=2), "iec:clk=clk:data=data:atn=atn",
          "iec=gpib:eoi", ["L8", " ", "O0", " ", "$", " ", "S", "EOI", "UNL", " "], modes={p: "od" for p in range(3)},
@@ -172,6 +196,66 @@ CASES = [
          "Opcode: 10", "Lock: 0", "Data: 148040", "Addr: 0", "Opcode: 10", "Lock: 1", "Data: FF8C6528", "Addr: 1"], slow=True),
     Case("quadrature", [250 << 16 | 5, 100 << 16 | 0xFFFD], 3e-3, dict(d0=0, d1=1), "graycode:d0=d0:d1=d1", "graycode=count",
          [str(i) for i in (0, 1, 2, 3, 4, 5, 4, 3)], start=100e-6, slow=True),        # the last count, 2, is still going
+    Case("dsi", [0x80, 0xFF], 45e-3, dict(dsi=0), "dsi:dsi=dsi:polarity=active-low", "dsi=raw:level", [
+         "Startbit: 0", "Data: 80", "Level: 50%", "Startbit: 0", "Data: FF", "Level: 100%"], slow=True),
+    Case("pwm", [1500 | 3 << 16], 60e-3, dict(data=0), "pwm:data=data", "pwm",
+         ["7.500000%", "20.0 ms"], runs="servo", slow=True, start=5e-6),
+    Case("st7735", [0x211, 0x03A, 0x305, 0x02A, 0x100, 0x110, 0x100, 0x32F, 0x229, 0x200], 60e-6, dict(cs=3, clk=1, mosi=0, dc=2),
+         "st7735:cs=cs:clk=clk:mosi=mosi:dc=dc", "st7735=command:data:description", [
+         "11", "3A", "SLPOUT: Sleep out & booster on", "05", "2A", "COLMOD: Interface pixel format", "00", "10", "00", "2F",
+         "29", "CASET: Column address set", "00", "DISPON: Display on"]),
+    # six steps: 160 us between them in the middle, up to twice that at the ends
+    Case("stepper_motor", [6, 160], 3e-3, dict(step=0, dir=1), "stepper_motor:step=step:dir=dir", "stepper_motor",
+         [x for i, us in enumerate((300, 280, 260, 280, 300)) for x in (f"{1e6 / us:.0f} steps/s", f"{i + 1} steps")], slow=True),
+    Case("seven_segment", [*range(16), 0x13], 18e-3, {c: i for i, c in enumerate("abcdefg")} | dict(dp=7),
+         "seven_segment:a=a:b=b:c=c:d=d:e=e:f=f:g=g:dp=dp", "seven_segment",
+         [*" 0123456789ABCDEF"], slow=True, start=1e-6),
+    Case("signature", [], 0.5e-3, dict(start=0, stop=1, clk=2, data=3), "signature:start=start:stop=stop:clk=clk:data=data",
+         "signature=sig", ["".join(HP[signature_of(d) >> i & 15] for i in (0, 4, 8, 12)) for d in BOARD],
+         modes={p: "in" for p in range(4)}, answers=[signature_of(d) for d in BOARD], start=1.5e-6,
+         device=lambda w: Generator(w, [s for d in BOARD for s in signature_steps(d)], 1.2e-6, 2e-6)),
+    Case("ook", [0xDEADBEEF], 70e-3, dict(data=0), "ook:data=data", "ook", [*f"{0xFFFFDEADBEEF:b}T"], start=1e-6, slow=True),
+    Case("morse", [ord(c) for c in " JANE 5T  "], 4.1, dict(data=0), "morse:data=data:timeunit=0.06", "morse=letter:word",
+         ["j", "a", "n", "e", "jane", "5", "t", "5t"], sample=100000, slow=True),
+    # REQA, and the first command of the anticollision
+    Case("miller", [0x226, 0x93, 0x120], 1e-3, dict(data=0), "miller:data=data:baudrate=106000", "miller=bitstring", [
+         "0011 0010 0", "0110 0100 1100 0001 0000 "], slow=True),
+    # 24 December 2026, a Thursday, 23:59
+    Case("dcf77", [0x04242359, 0x2612, 0, 0], 61.2, dict(data=0), "dcf77:data=data",
+         "dcf77=minute:minute-parity:hour:hour-parity:day:day-of-week:month:year:date-parity", [
+         "Minutes: 59", "Minute parity: OK", "Hours: 23", "Hour parity: OK", "Day: 24", "Day of week: 4 (Thursday)",
+         "Month: 12 (December)", "Year: 26", "Date parity: OK"], sample=1000000, slow=True),
+    Case("tlc5620", [0x080, 0x340, 0xDFF], 60e-6, dict(clk=1, data=0, load=2, ldac=3),
+         "tlc5620:clk=clk:data=data:load=load:ldac=ldac", "tlc5620=reg-write:voltage-update-all", [
+         "Setting DACA register value to 1.65V", "Setting DACB register value to 1.65V", "Setting DACC register value to 6.57V",
+         "Updating voltages: DACA=1.65V DACB=1.65V DACC=6.57V DACD=?"]),
+    Case("sda2506", [0x1200, 0x19200, 0x925A, 0x1200], 26e-3, dict(clk=0, d=1, ce=2), "sda2506:clk=clk:d=d:ce=ce",
+         "sda2506=data:cmd", [
+         "addr: 12", "CB: 00", "read: 12", "read", "C3", "addr: 12", "CB: 01", "Erase: 12", "addr: 12", "CB: 01", "data: 5A",
+         "Write to 12: 5A", "addr: 12", "CB: 00", "read: 12", "read", "5A"], modes={1: "od"},
+         device=lambda w: Sda2506(w, {0x12: 0xC3}), answers=[0xC3, 0, 0, 0x5A], slow=True, sample=3160),
+    Case("parallel", [int.from_bytes(b"Jane", "little"), int.from_bytes(b" St.", "little")], 15e-6,
+         dict(clk=7) | {f"d{i}": i for i in range(7)}, "parallel:clk=clk:" + ":".join(f"d{i}=d{i}" for i in range(7)),
+         "parallel=items", [f"{c:02x}" for c in b"Jane St"]),
+    Case("em4305", [4, 0x0001805F], 40e-3, dict(data=0), "em4305:data=data", "em4305=opcode:address:data", [
+         "Write word", "Row parity OK", "Addr: 4", "Zero bits", "Row parity OK", "Data: FA", "Row parity OK", "Data: 1",
+         "Row parity OK", "Data: 80", "Row parity OK", "Data: 0", "Row parity OK", "Column parity OK", "Stop bit"], slow=True),
+    # switch it on, ask for the status, send the key, ask again, read a byte
+    Case("avr_pdi", [0x200, 0x80, 0x100, 0xE0, *PdiTarget.KEY, 0x80, 0x100, 0x0C, 0x90, 0, 0, 1, 0x100], 500e-6,
+         dict(reset=0, data=1), "avr_pdi:reset=reset:data=data", "avr_pdi=cmd-data", [
+         "LDCS status 0x00", "KEY 0x1289ab45cdd888ff", "LDCS status 0x02", "LDS 0x01000090 0x1e"], modes={1: "od"},
+         device=lambda w: PdiTarget(w, {0x01000090: 0x1E})),
+    Case("aud", [0x00000004, 0x00000038, 0x00001A38, 0x8C001A38, 0x8C001A38], 60e-6,
+         dict(audck=0, naudsync=1, audata0=2, audata1=3, audata2=4, audata3=5),
+         "aud:audck=audck:naudsync=naudsync:audata0=audata0:audata1=audata1:audata2=audata2:audata3=audata3", "aud",
+         ["0x00000004", "0x00000038", "0x00001A38", "0x8C001A38", "0x8C001A38"]),
+    # who are you, set the volume, read it back
+    Case("ac97", [0xFC0000, 0xFE0000, 0x020808, 0x820000], 200e-6, dict(sync=0, clk=3, out=1, rst=4) | {"in": 2},
+         "ac97:sync=sync:clk=clk:out=out:in=in:rst=rst", "ac97=slot-out-cmd-addr:slot-out-cmd-data:slot-in-sts-addr:"
+         "slot-in-sts-data:warning:error", [
+         "READ", "ADDR: 7c", "READ", "ADDR: 7e", "ADDR: 7c", "REQ:   0", "DATA: 4144", "WRITE", "ADDR:  2", "ADDR: 7e", "REQ:   0",
+         "DATA:  808", "DATA: 5303", "READ", "ADDR:  2", "ADDR:  2", "REQ:   0", "DATA:  808"], modes={2: "in", 3: "in"}, thread=2,
+         device=lambda w: SoundChip(w, {0x7C: 0x4144, 0x7E: 0x5303}, 12.288e6 * 1.0002), answers=[0x7C4144, 0x7E5303, 0x020808]),
     # known devices on programs that are already there
     Case("led_driver", [0x0F, 0x100, 0x0C, 0x101, 0x01, 0x137], 40e-6, dict(clk=1, mosi=0, cs=3), "spi:clk=clk:mosi=mosi:cs=cs,max7219",
          "max7219", ["Display test: off", "Shutdown: off", "Digit 1: 37"], runs="spi_controller"),
@@ -188,19 +272,20 @@ CASES = [
 async def run(bench, case):
     w = await bench.open(program(case.runs or case.name, **case.settings), modes=case.modes)
     device = case.device(w) if case.device else None
-    w.send(case.words)
+    w.send(case.words, case.thread)
     await w.play(case.seconds + 2 * len(case.words) * w.latency)
     if case.answers is not None:
         assert w.words[0] == case.answers, [hex(x) for x in w.words[0]]
-    flags = await w.flags()
-    assert not flags, flags
+    for thread in range(4):
+        flags = await w.flags(thread)
+        assert not flags, (thread, flags)
     if device and hasattr(device, "check"):
         device.check()
     return w
 
 
 def decode(w, case, tmp_path):
-    return sigrok(w, case.pins, case.decoder, case.annotation, tmp_path, case.start)[:case.first]
+    return sigrok(w, case.pins, case.decoder, case.annotation, tmp_path, case.start, case.sample)[:case.first]
 
 
 async def ethernet(bench):

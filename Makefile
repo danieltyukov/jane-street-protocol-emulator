@@ -16,7 +16,7 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit formal model lockstep test synth test-gl docs clean
+.PHONY: setup check lint unit formal model lockstep test synth test-gl web docs clean
 
 setup:
 	./scripts/setup.sh
@@ -37,6 +37,11 @@ formal:
 # Protocol programs on the reference model, judged by device models and by sigrok if it is installed.
 model:
 	$(PY) -m pytest -q test/model
+
+# The page that runs the programs in a browser.
+web:
+	@echo "open http://localhost:8000/web/"
+	python3 -m http.server 8000 --bind 127.0.0.1
 
 # Random programs on the chip and on the reference model, compared instruction by instruction and edge by edge.
 SEEDS ?= 24

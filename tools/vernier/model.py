@@ -7,6 +7,7 @@ drain when the hardware's do. Pins are ideal: an edge is at the pin exactly when
 """
 import heapq
 from collections import deque
+from functools import partial
 
 from . import isa
 from .isa import M32, UNITS, before, signed
@@ -33,6 +34,7 @@ class Thread:
         self.past = True                          # T lies behind the present; stays set until T is written
         self.cfg = [0] * 32
         self.running, self.event, self.flags, self.late_time = False, False, set(), None
+        self.slots, self.waits = 1, None          # instruction slots until the next step; since when it waits for a word
         self.actions, self.second = deque(), False       # entries (time, mask, value, two, bit); first half is out
         self.edges = deque()                             # (time, level)
         self.n, self.run, self.last, self.level = 0, 0, 1, 1                      # sending
@@ -62,6 +64,22 @@ class Thread:
         return bool(self.edges) and before(self.edges[0][0], self.T - isa.EARLY & M32)
 
 
+class Mailbox(deque):
+    """The words for one thread. A thread that waits for one takes no steps until it is there."""
+
+    def __init__(self, arrived):
+        super().__init__()
+        self.arrived = arrived
+
+    def append(self, word):
+        super().append(word)
+        self.arrived()
+
+    def extend(self, words):
+        super().extend(words)
+        self.arrived()
+
+
 class World:
     def __init__(self, program, clock=None, replay=None, start=-4):
         """replay: input side recorded from the hardware, as {"edges": [(clock, thread, time, level)],
@@ -73,7 +91,7 @@ class World:
         self.clock = clock or program.clock
         self.now, self._heap, self._seq = 0, [], 0
         self.threads = [Thread(i) for i in range(4)]
-        self.mail = [deque() for _ in range(4)]
+        self.mail = [Mailbox(partial(self._arrived, t)) for t in self.threads]
         self.from_host, self.to_host = self.mail[0], deque()
         self.taken = []                                # words a replayed host took
         self.mode = ["pp"] * 8                         # pp, od, in, or tri: driven while pin ^ 1 is high
@@ -122,9 +140,9 @@ class World:
 
     def run(self, seconds=None, until=None):
         end = self.now + self.units(seconds) if seconds is not None else None
-        while self._heap and not (until and until()):
-            if end is not None and self._heap[0][0] > end:
-                self.now = end
+        while not (until and until()):
+            if not self._heap or end is not None and self._heap[0][0] > end:
+                self.now = self.now if end is None else end
                 return
             self.now, _, _, fn, args = heapq.heappop(self._heap)
             fn(*args)
@@ -377,6 +395,13 @@ class World:
             t.n += 1
         return t.n == count and not (tx and stuff and t.run >= stuff) and not parks
 
+    def _arrived(self, t):
+        if self.mail[t.id] and t.waits is not None:
+            since, t.waits = t.waits, None
+            slot = since + ((self.now - since) // (4 * UNITS) + 1) * 4 * UNITS
+            t.past = t.past or signed(t.T - since) <= slot - since
+            self.at(slot, self._step, t, phase=STEP)
+
     # -- instructions
     def _step(self, t):
         if not t.running:
@@ -392,7 +417,9 @@ class World:
             if self.trace is not None:
                 rd = self.imem[pc] >> 24 & 7
                 self.trace.append((self.cycle, t.id, pc, t.T, t.r[rd]))
-        self.at(self.now + 4 * UNITS, self._step, t, phase=STEP)
+        if t.waits is None:
+            self.at(self.now + t.slots * 4 * UNITS, self._step, t, phase=STEP)
+        t.slots = 1
 
     def _load_crc(self, t, rd):
         t.r[rd] = t.cfg[9]
@@ -439,7 +466,10 @@ class World:
             else:
                 r[rd] = now if imm & 3 else t.T
         elif name == "wait":
-            if before(now, t.T + signed(imm, 18) & M32):
+            left = signed(t.T + signed(imm, 18) - now)
+            if left > 0:
+                if not t.edges and not t.cfg[3] >> 3 & 1:         # nothing can happen to the thread until then
+                    t.slots = (left - 1) // (4 * UNITS) + 1
                 return None
         elif name in ("pin", "pinr"):
             if self._depth(t) >= ACTIONS:
@@ -498,6 +528,8 @@ class World:
             self.to_host.append((t.id, a))
         elif name == "pop":
             if not self.mail[t.id]:
+                if not (self.replay or t.edges or t.cfg[3] >> 3 & 1):
+                    t.waits = self.now
                 return None
             r[rd] = self.mail[t.id].popleft()
         elif name == "signal":
