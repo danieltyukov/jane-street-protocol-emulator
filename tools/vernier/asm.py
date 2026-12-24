@@ -12,6 +12,9 @@
     text:   .byte 'a', 0  four in a word, the first in the low bits. A label starts a new word
 
 Usage: python -m vernier.asm program.s [-o program.json]
+       python -m vernier.asm uart_tx.s:TX=6 spi_controller.s:MOSI=2,SCK=3      both on one chip, on threads 0 and 1
+
+The names after the colon are .equ settings of the program that get another value.
 """
 import argparse
 import ast
@@ -40,8 +43,10 @@ class Program:
 
 
 class Assembler:
-    def __init__(self, clock=60e6):
-        self.clock, self.symbols, self.entry, self.lines = clock, {}, {}, []
+    def __init__(self, clock=60e6, settings=None, base=0, thread=0):
+        """settings: other values for .equ names. base, thread: the first word and the first thread to use."""
+        self.clock, self.symbols, self.entry = clock, {}, {}
+        self.settings, self.base, self.thread = dict(settings or {}), base, thread
 
     # -- expressions
     def value(self, text):
@@ -165,7 +170,7 @@ class Assembler:
                    get=lambda: E("get", self.reg(a[0])), pop=lambda: E("pop", self.reg(a[0])),
                    push=lambda: E("push", 0, self.reg(a[0])), recv=lambda: E("recv", imm=self.count(a[0])),
                    recvm=lambda: E("recv", imm=self.count(a[0]) | 64),
-                   signal=lambda: E("signal", imm=self.ranged(a[0], 4)))
+                   signal=lambda: E("signal", imm=self.ranged(f"({a[0]}) << {self.thread}", 4)))
         one["in"] = lambda: E("input", self.reg(a[0]))
         if name in one:
             need(1)
@@ -195,7 +200,7 @@ class Assembler:
                         raise AsmError(f"'{m[1]}' is defined twice")
                     if place is not None:
                         place = place + 3 & ~3
-                    self.symbols[m[1]] = len(code) if place is None else place >> 2
+                    self.symbols[m[1]] = self.base + len(code) if place is None else place >> 2
                     line = line[m.end():]
                 if not line:
                     continue
@@ -207,9 +212,9 @@ class Assembler:
                     self.clock = float(m[1]) * 1e6
                 elif name == ".equ":
                     key, _, expr = rest.strip().partition(" ")
-                    self.symbols[key] = self.value(expr)
+                    self.symbols[key] = self.value(str(self.settings.pop(key, expr)))
                 elif name == ".thread":
-                    self.entry[self.ranged(rest, 2)], place = len(code), None
+                    self.entry[self.thread + self.ranged(rest, 2)], place = self.base + len(code), None
                 elif name == ".data":
                     place = self.ranged(rest or "0", 8) * 4
                 elif name in (".word", ".byte") and place is not None:
@@ -230,8 +235,12 @@ class Assembler:
                     code.append((no, name, args))
             except AsmError as err:
                 raise AsmError(f"line {no}: {err}") from None
-        if len(code) > isa.IMEM_WORDS:
-            raise AsmError(f"{len(code)} instructions do not fit in {isa.IMEM_WORDS}")
+        if self.settings:
+            raise AsmError(f"no .equ for {', '.join(self.settings)}")
+        if self.base + len(code) > isa.IMEM_WORDS:
+            raise AsmError(f"{self.base + len(code)} instructions do not fit in {isa.IMEM_WORDS}")
+        if max(self.entry, default=self.thread) > 3:
+            raise AsmError("more than four threads")
         words = []
         for no, name, args in code:
             try:
@@ -249,23 +258,46 @@ class Assembler:
             except AsmError as err:
                 raise AsmError(f"line {no}: {err}") from None
             data[place >> 2] = data.get(place >> 2, 0) | (v & (1 << 8 * size) - 1) << 8 * (place & 3)
-        return Program(words, self.entry or {0: 0}, dict(self.symbols), self.clock, data)
+        return Program(words, self.entry or {self.thread: self.base}, dict(self.symbols), self.clock, data)
 
 
-def assemble(text, clock=60e6):
-    return Assembler(clock).assemble(text)
+def assemble(text, clock=60e6, settings=None):
+    return Assembler(clock, settings).assemble(text)
+
+
+def link(*parts):
+    """Several programs on one chip. Each part, a source text or (text, settings), is placed behind the one before it and
+    runs on the next free threads: thread 0 of the second part is thread 1 if the first part has one thread. The parts must
+    not use the same pins or, unless they mean to share it, the same words of data memory."""
+    whole = Program([], {}, {}, None)
+    for part in parts:
+        text, settings = (part, None) if isinstance(part, str) else part
+        p = Assembler(whole.clock or 60e6, settings, len(whole.words), max(whole.entry, default=-1) + 1).assemble(text)
+        if whole.clock not in (None, p.clock):
+            raise AsmError(f"one clock for all programs: {whole.clock / 1e6:g} and {p.clock / 1e6:g} MHz")
+        if both := whole.data.keys() & p.data.keys():
+            raise AsmError(f"two programs fill word {min(both)} of data memory")
+        whole.words += p.words
+        whole.entry.update(p.entry)
+        whole.data.update(p.data)
+        whole.clock = p.clock
+    return whole
 
 
 def main():
     p = argparse.ArgumentParser(description="Assemble a Vernier program")
-    p.add_argument("source")
+    p.add_argument("source", nargs="+", help="program.s, or program.s:NAME=VALUE,NAME=VALUE")
     p.add_argument("-o", "--output", help="JSON file (default: a listing on the screen)")
     a = p.parse_args()
-    with open(a.source) as f:
-        try:
-            prog = assemble(f.read())
-        except AsmError as err:
-            raise SystemExit(f"{a.source}: {err}")
+    parts = []
+    for arg in a.source:
+        name, _, settings = arg.partition(":")
+        with open(name) as f:
+            parts.append((f.read(), dict(x.split("=", 1) for x in settings.split(",") if x)))
+    try:
+        prog = link(*parts) if len(parts) > 1 else assemble(parts[0][0], settings=parts[0][1])
+    except AsmError as err:
+        raise SystemExit(f"{' '.join(a.source)}: {err}")
     if a.output:
         with open(a.output, "w") as f:
             json.dump(prog.as_dict(), f)

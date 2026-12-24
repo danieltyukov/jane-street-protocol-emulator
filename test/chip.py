@@ -48,7 +48,7 @@ class Chip:
         self.wave = [[(self.now, 1)] for _ in range(8)]
         self.tasks.append(cocotb.start_soon(self._pads()))
         self.host = Host(self._frame)
-        self.words, self.queue = self.host.received, [[] for _ in range(4)]
+        self.words, self.queue, self.turn = self.host.received, [[] for _ in range(4)], [0, 1, 2, 3]
         await self.host.check()
         self.calibration = None
         if calibrate or self.always and not Chip.known:
@@ -154,10 +154,13 @@ class Chip:
     async def play(self, seconds, until=None):
         end = self.now + self.units(seconds)
         while self.now < end and not (until and until()):
-            waiting = [t for t in range(4) if self.queue[t]]
+            waiting = [t for t in self.turn if self.queue[t]]
             status = await self.host.poll()
             if waiting and not status.mailbox_busy:
-                await self.host.write(0x80C + waiting[0], self.queue[waiting[0]].pop(0))
+                thread = waiting[0]                          # the threads take turns
+                self.turn.remove(thread)
+                self.turn.append(thread)
+                await self.host.write(0x80C + thread, self.queue[thread].pop(0))
             elif not waiting:
                 await self._clocks(30)
 

@@ -2,8 +2,9 @@
 .clock 60MHz
 .equ BAUD 115200
 .equ BIT baud(BAUD)
+.equ RX 0                        ; pin number
 .thread 0
-        cfg  timed, 8 | 0
+        cfg  timed, 8 | RX
         cfg  period, BIT
         liw  r7, 100ms
         sync 0

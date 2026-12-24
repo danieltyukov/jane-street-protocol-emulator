@@ -14,14 +14,15 @@ from vernier.asm import assemble  # noqa: E402
 from vernier.model import World  # noqa: E402
 
 
-def program(name, clock=60, **settings):
-    """An example program with some of its .equ settings changed, for a chip clock in MHz."""
+def source(name, clock=60, **settings):
+    """An example program for a chip clock in MHz, with other values for some of its .equ settings."""
     path = ROOT / "programs" / f"{name}.s"
-    src = path.read_text() if path.exists() else name
-    for key, value in settings.items():
-        line = next(x for x in src.splitlines() if x.startswith(f".equ {key} "))
-        src = src.replace(line, f".equ {key} {value}")
-    return assemble(re.sub(r"(?m)^\.clock .*$", f".clock {clock}MHz", src))
+    return re.sub(r"(?m)^\.clock .*$", f".clock {clock}MHz", path.read_text() if path.exists() else name), settings
+
+
+def program(name, clock=60, **settings):
+    text, settings = source(name, clock, **settings)
+    return assemble(text, settings=settings)
 
 
 class ModelBench(World):

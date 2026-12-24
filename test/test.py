@@ -15,7 +15,7 @@ import cocotb
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
 from chip import Chip  # noqa: E402
-from protocols import buses, decoded, promises, targets, uart  # noqa: E402
+from protocols import buses, decoded, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 from vernier.host import FIFO, MAIL  # noqa: E402
 
@@ -336,6 +336,12 @@ async def i2c(dut):
 async def lpc(dut):
     """Writes, wait states, and an address where nobody answers."""
     await buses.lpc(Chip(dut))
+
+
+@cocotb.test()
+async def four_at_once(dut):
+    """I2C, SPI, a UART and a light strip on one chip, one thread each and all eight pins in use."""
+    await together.four(Chip(dut))
 
 
 SHORT = [c for c in decoded.CASES if not c.slow]
