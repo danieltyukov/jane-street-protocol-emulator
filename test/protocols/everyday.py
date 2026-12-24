@@ -357,5 +357,86 @@ async def logic_analyzer(bench):
     return w
 
 
+# -- Incremental encoder: https://en.wikipedia.org/wiki/Incremental_encoder. The states come from its table of normal transitions, up
+#    when A leads B. Time per step instead of steps per time, and the bound at low speed, as in the substep example of the PIO,
+#    https://github.com/raspberrypi/pico-examples/tree/master/pio/quadrature_encoder_substep
+
+class Encoder:
+    """Turns by steps at known times and remembers them. A on p0, B on p1."""
+    STATES = [(0, 0), (1, 0), (1, 1), (0, 1)]                       # A leads B, from left to right
+
+    def __init__(self, w):
+        self.w, self.position, self.t, self.steps = w, 0, w.now / w.units(1), []
+        for pin in (0, 1):
+            w.drive(pin, 0)
+
+    def go(self, count, every):
+        """abs(count) steps, `every` seconds each, the first one after that time."""
+        for _ in range(abs(count)):
+            self.t += every
+            old = self.STATES[self.position % 4]
+            self.position += 1 if count > 0 else -1
+            pin = [a != b for a, b in zip(old, self.STATES[self.position % 4])].index(True)
+            self.w.drive(pin, self.STATES[self.position % 4][pin], self.w.units(self.t))
+            self.steps.append((self.t, self.position, pin))
+
+    def at(self, t):
+        return next((p for when, p, _ in reversed(self.steps) if when <= t), 0)
+
+    def still(self, t):
+        """How long A has been where it is."""
+        return t - max(when for when, _, pin in self.steps if pin == 0 and when <= t)
+
+
+async def quadrature_decoder(bench):
+    w = await bench.open(program("quadrature_decoder", STILL=round(1.5e-3 * 60e6 * 256)), modes={0: "in", 1: "in"}, low=[0, 1])
+    now, late = lambda: w.now / w.units(1), 2e-6                    # an edge has to be counted 2 us after it at the latest
+    await w.play(5e-6)
+    knob = Encoder(w)
+
+    async def ask():
+        n, before = len(w.words[0]), now()
+        w.send([1])
+        await w.play(1e-3 + 6 * w.latency, until=lambda: len(w.words[0]) == n + 2)
+        count, step = [(x ^ 2**31) - 2**31 for x in w.words[0][n:]]
+        seen = {knob.at(before - late + k * (now() - before + late) / 999) for k in range(1000)}
+        assert count in seen, f"count {count}, but the knob was at {min(seen)} to {max(seen)}"
+        return step / w.units(1), before
+
+    await ask()
+    assert w.words[0] == [0, 0], "it has not moved yet"
+    for direction, every in ((1, 5.0123e-6), (-1, 3.3e-6), (1, 0.85e-6), (-1, 41.7e-6)):       # turning, and two extreme speeds
+        knob.t = now() + 1e-6
+        knob.go(direction * int(7 + (60e-6 + 16 * w.latency) / every), every)
+        await w.play(5 * every + 4e-6)
+        for k in range(4):
+            step, _ = await ask()
+            assert now() < knob.t and abs(step - direction * 2 * every) < 1e-9, f"{step * 1e9:.2f} ns, not twice {every * 1e9:.2f}"
+            await w.play(0.37 * every)
+        await w.play(knob.t - now() + 2.5 * every + 5e-6)
+        step, before = await ask()                                  # it has stopped, so the speed gets less with every look
+        assert knob.still(before) - late < step * direction < knob.still(now())
+        assert w.words[0][-2] == knob.position % 2**32
+    knob.t = now() + 1e-6
+    knob.go(knob.position % 2, 5e-6)                                # from here the next step up is one of A
+    for k in range(7):                                              # one step forth and back, again and again, is no way to go
+        knob.go((-1) ** k, 2e-6)
+    await w.play(knob.t - now() + 3e-6)
+    step, _ = await ask()
+    assert step == 0 and w.words[0][-2] == knob.position % 2**32, "A only trembles"
+    knob.t = now()
+    knob.go(6, 2e-6)
+    await w.play(16e-6)
+    assert (await ask())[0] > 0
+    await w.play(1.6e-3)
+    assert (await ask())[0] == 0, "a standstill"
+    knob.t = now()
+    knob.go(2, 2e-6)
+    await w.play(8e-6)
+    assert (await ask())[0] == 0, "the first edge after a standstill says nothing about the speed"
+    assert not any([await w.flags(k) for k in range(3)])
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
-         "logic_analyzer": logic_analyzer}
+         "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder}
