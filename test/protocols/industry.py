@@ -395,7 +395,91 @@ async def hdlc(bench, rate=500000):
     return w
 
 
+# -- VAN: https://github.com/morcibacsi/VanAnalyzer, VAN-BUS-FORMAT.md, with a captured frame slot by slot (identifier 8c4, command c,
+#    data 8a 21 40, checksum 3d54, not acknowledged). The standard, ISO 11519-3, is not public
+
+VAN_CAPTURE = "00001 11101 10001 11001 01001 11001 10001 10101 00101 00010 01001 00001 00110 11010 01010 01000 11 11111111"
+
+
+def van_slots(identifier, command, data):
+    """A frame up to the end of its data, as levels of 8 us."""
+    bits = bits_of(identifier << 4 | command, 16) + [b for byte in data for b in bits_of(byte, 8)]
+    bits += bits_of(remainder(bits, 15, 0x0F9D, 0x7FFF) ^ 0x7FFF, 15)
+    slots = "0000111101"
+    for i, bit in enumerate(bits):
+        slots += str(bit) + (str(1 - bit) if i % 4 == 3 else "")
+    return slots + "00"
+
+
+class VanNode:
+    """Follows the frames slot by slot, checks them, acknowledges those it is asked to, or sends a frame of its own at the same time."""
+    SLOT = 8e-6
+
+    def __init__(self, w):
+        self.w, self.answers, self.rival = w, False, ""
+        self.slots, self.begun, self.frames, self.quiet, self.end = None, 0, [], None, None
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        if self.slots is None:
+            assert not level and (self.quiet is None or t - self.quiet >= w.units(16 * self.SLOT - w.grid) - 2), "a busy bus"
+            self.slots, self.begun = "", t
+            for i, bit in enumerate(self.rival):
+                w.drive(0, None if bit == "1" else 0, t + w.units(i * self.SLOT) + 1)
+            if self.rival:
+                w.drive(0, None, t + w.units(len(self.rival) * self.SLOT))
+            w.later(t + w.units(self.SLOT / 2), self.sample)
+        else:
+            k = (t - self.begun) / w.units(self.SLOT)
+            assert abs(k - round(k)) < 0.01, "slots of 8 us"
+        if level:
+            self.quiet = t
+
+    def sample(self, t):
+        w, n = self.w, len(self.slots)
+        self.slots += str(w.level(0, t))
+        ended = self.end is None and n >= 49 and n % 5 == 4 and self.slots[-2:] == "00"     # where a bit and its opposite belong
+        if ended and self.answers and self.slots[26] == "1":
+            w.drive(0, 0, self.begun + w.units((n + 2) * self.SLOT))
+            w.drive(0, None, self.begun + w.units((n + 3) * self.SLOT))
+        if ended:
+            self.end = n + 10
+        if n == self.end:
+            self.frames.append(self.slots)
+            self.slots, self.end, self.quiet = None, None, self.begun + w.units((n - 7) * self.SLOT)
+            return
+        w.later(self.begun + w.units((n + 1.5) * self.SLOT), self.sample)
+
+
+async def van(bench):
+    w = await bench.open(program("van"), modes={0: "od"})
+    dev = VanNode(w)
+    capture = VAN_CAPTURE.replace(" ", "")
+    assert van_slots(0x8C4, 0xC, bytes.fromhex("8a2140")) == capture[:-10]
+    answered = lambda n: (lambda: len(w.words[0]) == n)
+    w.send([3 << 16 | 0x8C4C, 0x8A214000])
+    await w.play(1.2e-3 + 2 * w.latency, until=answered(1))
+    await w.play(80e-6)
+    assert w.words[0] == [1] and dev.frames == [capture], "the captured frame, which nobody acknowledged"
+    dev.answers = True
+    w.send([1 << 16 | 0x5E4C, 0x55000000, 0x5E4C])
+    await w.play(0.8e-3 + 2 * w.latency, until=answered(2))
+    dev.rival = van_slots(0x564, 0x8, b"")                             # begins with the chip and has the lower identifier
+    await w.play(0.8e-3 + 3 * w.latency, until=answered(3))
+    dev.rival = ""
+    w.send([0x5E4C])                                                   # again, while the other frame is still on the bus
+    await w.play(1.2e-3 + w.latency, until=answered(4))
+    await w.play(80e-6)
+    assert w.words[0] == [1, 0, 2, 0]
+    mine, other = van_slots(0x5E4, 0xC, b"") + "1011111111", van_slots(0x564, 0x8, b"") + "1111111111"
+    assert dev.frames[1:] == [van_slots(0x5E4, 0xC, b"\x55") + "1011111111", other, mine]
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
-         "hdlc": hdlc}
+         "hdlc": hdlc, "van": van}
