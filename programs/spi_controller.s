@@ -26,7 +26,7 @@ byte:   and  r2, r0, 0x100
         pop  r0
         sync 32clk
         beq  r0, r0, byte
-stop:   adv  100ns               ; queue the end before waiting for the last samples
+stop:   adv  8clk                ; queue the end before waiting for the last samples
         pin  1 << CS, 1 << CS
         adv  200ns
         get  r1
