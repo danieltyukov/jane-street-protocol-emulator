@@ -392,4 +392,76 @@ async def iso7816(bench, answer=bytes.fromhex("3b90961000"), after=16, spoil=(7,
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816}
+# -- Serial flash over four wires: https://www.pjrc.com/teensy/W25Q128JV.pdf, section 8.2.10 with figure 20, and the times of section 9.6
+
+class QuadFlash:
+    """A W25Q128JV with its quad enable bit set. Knows the instruction 6b. Its data are valid from 6 ns after a fall of CLK until
+    1.5 ns after the next one, and wrong in between."""
+    CLK, CS, WIRES = 5, 6, (0, 2, 3, 4)
+
+    def __init__(self, w, memory):
+        self.w, self.memory = w, memory
+        self.moved = self.rose = self.fell = self.deselected = -10**9
+        self.bits, self.reads, self.shown, self.rate = None, [], 0, []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        s = lambda x: w.units(x - w.grid) - 2
+        if pin == self.CS and not level:
+            assert not w.level(self.CLK) and t - self.fell >= s(3e-9) and t - self.deselected >= s(10e-9)
+            self.bits, self.deselected = [], t
+        elif pin == self.CS:
+            assert t - self.rose >= s(3e-9) and not w.level(self.CLK), "/CS hold time"
+            if self.bits is not None:
+                assert len(self.bits) >= 40 and self.shown % 2 == 1, "whole bytes, and the half that the last fall has brought"
+            self.bits, self.shown, self.deselected = None, 0, t
+            for p in self.WIRES:
+                w.drive(p, None, t + w.units(7e-9))
+        elif pin == 0 and self.bits is not None and len(self.bits) <= 32:
+            assert len(self.bits) in (0, 32) or t - self.rose >= s(2e-9), "data hold time"
+            self.moved = t
+        elif pin == self.CLK and self.bits is not None and level:
+            assert len(self.bits) >= 32 or t - self.moved >= s(1e-9), "data set-up time"
+            assert t - self.deselected >= s(3e-9) and t - self.fell >= s(3.4e-9), "/CS set-up time, width of the clock"
+            self.rate.append(t - self.rose)
+            self.rose = t
+            self.bits.append(w.level(0))
+            if len(self.bits) == 8:
+                assert self._number(0, 8) == 0x6B
+            elif len(self.bits) == 40:
+                assert not w.level(0), "IO0 is free, and the board pulls it low"
+                self.address = self._number(8, 32)
+                self.reads.append(self.address)
+        elif pin == self.CLK and not level:
+            assert self.bits is None or t - self.rose >= s(3.4e-9), "width of the clock"
+            self.fell = t
+            if self.bits is not None and len(self.bits) >= 40:
+                byte = self.memory(self.address + self.shown // 2)
+                half = byte & 15 if self.shown & 1 else byte >> 4
+                self.shown += 1
+                for i, p in enumerate(self.WIRES):
+                    w.drive(p, 1 - (half >> i & 1), t + w.units(1.5e-9))
+                    w.drive(p, half >> i & 1, t + w.units(6e-9))
+
+    def _number(self, a, b):
+        return int("".join(map(str, self.bits[a:b])), 2)
+
+
+async def qspi(bench):
+    w = await bench.open(program("qspi"), modes={0: "tri", 2: "in", 3: "in", 4: "in"}, low=[0])
+    flash = QuadFlash(w, lambda a: (a * 0x1D ^ a >> 8 ^ a >> 13) & 0xFF)
+    expect = []
+    for address, blocks in ((0x123456, 3), (0xFFFFF0, 1), (0, 5)):
+        expect += [int.from_bytes(bytes(flash.memory(address + i + k) for k in range(4)), "big") for i in range(0, 16 * blocks, 4)]
+        w.send([address | blocks << 24])
+        await w.play(80e-6 * blocks + (4 * blocks + 3) * w.latency, until=lambda: len(w.words[0]) == len(expect))
+        assert w.words[0] == expect
+    await w.play(1e-6)
+    assert flash.reads == [0x123456, 0xFFFFF0, 0] and flash.bits is None
+    burst = sorted(flash.rate)[:len(flash.rate) // 2]
+    assert all(abs(x - w.units(1 / 15e6)) < w.units(w.grid) + 2 for x in burst), "15 MHz inside a block"
+    assert not any([await w.flags(i) for i in range(4)])
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi}
