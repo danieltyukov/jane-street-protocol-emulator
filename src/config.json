@@ -34,7 +34,7 @@
     "VN_CMOS5L"
   ],
   "PNR_SDC_FILE": "dir::vernier.sdc",
-  "SIGNOFF_SDC_FILE": "dir::vernier.sdc",
+  "SIGNOFF_SDC_FILE": "dir::signoff.sdc",
   "RSZ_DONT_TOUCH_RX": "u_taps|[.]tap",
   "MACROS": {
     "RM_IHPSG13_1P_512x32_c2_bm_bist": {
