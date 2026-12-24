@@ -1,0 +1,46 @@
+name: site
+
+# The project's page, with the newest finished layout beside it for Tiny Tapeout's 3D viewer.
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "programs/**", "tools/vernier/**", "test/protocols/**", "fpga/results/**", "scripts/site.sh", ".github/workflows/site.yaml"]
+  workflow_run:
+    workflows: [gds]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  site:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read # for the layout, an artifact of the gds workflow
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/site.sh site
+      - name: Add the layout, if there is one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow gds --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$run" ] && gh run download "$run" --name tt_submission --dir layout; then
+            find layout -name "*.oas" -exec cp {} site/layout.oas \;
+          else
+            echo "no finished layout yet"
+          fi
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

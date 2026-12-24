@@ -40,10 +40,11 @@ formal:
 model:
 	$(PY) -m pytest -q test/model
 
-# The page that runs the programs in a browser.
+# The project's page: the layout, the measurements, and the programs running in the browser.
 web:
-	@echo "open http://localhost:8000/web/"
-	python3 -m http.server 8000 --bind 127.0.0.1
+	rm -rf build/site && scripts/site.sh build/site
+	@echo "open http://localhost:8000/"
+	python3 -m http.server 8000 --bind 127.0.0.1 --directory build/site
 
 # Random programs on the chip and on the reference model, compared instruction by instruction and edge by edge.
 SEEDS ?= 24

@@ -7,6 +7,13 @@ cycles. An entry for the Jane Street
 [protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), for IHP's
 130 nm CMOS5L process through Tiny Tapeout, 8x4 tiles.
 
+**[Open the page](https://danieltyukov.github.io/jane-street-protocol-emulator/)** to place an edge, follow it down to the transistors that
+delay it, and run the programs in your browser.
+
+<a href="https://danieltyukov.github.io/jane-street-protocol-emulator/"><img src="docs/img/dive.webp" width="100%" alt="A flight from the whole die into one delay line. The wires an edge runs through light up blue, then the metal layers come off one by one until only the transistors are left."></a>
+
+Drawn from the layout file the chip is made from.
+
 ## Why time is a number here
 
 On most programmable I/O engines an edge happens when an instruction runs. A Vernier program says *when* an edge has to
@@ -56,24 +63,23 @@ set was fixed, and none of them needed a change to it.
 
 ## Run one now
 
-**[danieltyukov.github.io/jane-street-protocol-emulator](https://danieltyukov.github.io/jane-street-protocol-emulator/web/)** runs
-the programs in the browser, on the reference model and with the test devices at the other end. Change a program, zoom in until
-single clocks are visible, and shift a pin's edges until the device misreads. `make web` serves the same page locally.
+[The page](https://danieltyukov.github.io/jane-street-protocol-emulator/#bench) runs the programs in the browser, on the reference model and with
+the test devices at the other end. Change a program, zoom in until single clocks are visible, and shift a pin's edges until the
+device misreads. `make web` serves the same page locally.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/web_dark.png">
-  <img src="docs/img/web_light.png" alt="The page with an SPI transfer: the data edge has been shifted to 3.4 ns before the clock edge, and the device's answer is wrong.">
+  <img src="docs/img/web_light.png" alt="An SPI transfer on the page: the data edge has been shifted to 3.4 ns before the clock edge, and the device's answer is wrong.">
 </picture>
 
 ## Status
 
 | | |
 |---|---|
-| RTL | complete, 718,000 um2 of cells, 59 % of the die, two SRAM macros |
-| Clock | 60 MHz |
-| Tests | 482 on the reference model, 86 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| Design | complete: 47,558 cells and two memories on 1724 x 711 um |
+| Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
+| Tests | 486 on the reference model, 93 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
-| Layout | in progress |
 
 ## Try it
 
@@ -105,6 +111,7 @@ chip through the Tiny Tapeout demo board ([`demoboard.py`](tools/vernier/demoboa
 | [`src/`](src) | RTL and layout configuration |
 | [`tools/vernier/`](tools/vernier) | assembler, reference model, host library |
 | [`programs/`](programs) | one file per protocol |
+| [`web/`](web), [`scripts/`](scripts) | the page, and how its data and pictures are made from the layout file |
 | [`test/`](test), [`fpga/`](fpga) | tests, and the FPGA version |
 
 ## License

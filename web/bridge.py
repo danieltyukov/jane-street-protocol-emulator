@@ -47,7 +47,7 @@ class Outside(list):
         self.log[pin] += [self.world.now, -1 if level is None else level]
 
 
-def run(name, source, words, skews):
+def run(name, source, words, skews, seconds=0):
     case, skews = CASES[name], json.loads(skews)
     program = assemble(re.sub(r"(?m)^\.clock .*$", ".clock 60MHz", source))
     w = ModelBench(program, modes=case.modes, skew={int(p): s for p, s in skews.items()})
@@ -55,7 +55,7 @@ def run(name, source, words, skews):
     device, complaint = case.device(w) if case.device else None, ""
     w.send(json.loads(words), case.thread)
     try:
-        w.run(case.seconds, until=w._collect)                                   # takes the words as they come
+        w.run(seconds or case.seconds, until=w._collect)                                   # takes the words as they come
         if device and hasattr(device, "check"):
             device.check()
     except AssertionError as e:
