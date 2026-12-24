@@ -45,11 +45,6 @@ module tt_um_danieltyukov_protocol_emulator (
                   .din(h_wdata), .dout(imem_q));
   vn_dmem u_dmem (.clk(clk), .en(d_en || h_dmem), .we(d_en ? d_we : h_we && h_dmem), .addr(d_en ? d_addr : h_addr[7:0]),
                   .din(d_en ? d_wdata : h_wdata), .dout(dmem_q));
-  vn_host u_host (.clk(clk), .rst_n(rst), .sck(ui_in[0]), .mosi(ui_in[1]), .cs_n(ui_in[2]), .miso(uo_out[0]),
-                  .mem_req(h_req), .mem_we(h_we), .mem_addr(h_addr), .wdata(h_wdata), .mem_gnt(h_gnt),
-                  .mem_rvalid(|h_rd), .mem_rdata(h_rd[1] ? dmem_q : imem_q),
-                  .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read),
-                  .status({uo_out[1], mail_v != 4'd0, uo_out[7:6], running, out_n, out[33:32], 3'b101}));
 
   // ---- registers
   wire [35:0] entry;
@@ -86,6 +81,14 @@ module tt_um_danieltyukov_protocol_emulator (
   wire [79:0] s_high0, s_high1;
   wire [11:0] s_follow;
   wire [7:0]  y, slip_now, close_now, od, pp;
+  wire [33:0] out;                     // the oldest word for the host, with its thread
+
+  vn_host u_host (.clk(clk), .rst_n(rst), .sck(ui_in[0]), .mosi(ui_in[1]), .cs_n(ui_in[2]), .miso(uo_out[0]),
+                  .mem_req(h_req), .mem_we(h_we), .mem_addr(h_addr), .wdata(h_wdata), .mem_gnt(h_gnt),
+                  .mem_rvalid(|h_rd), .mem_rdata(h_rd[1] ? dmem_q : imem_q),
+                  .reg_we(reg_we), .reg_addr(reg_addr), .reg_rdata(reg_rdata), .reg_read(reg_read),
+                  .status({uo_out[1], mail_v != 4'd0, uo_out[7:6], running, out_n, out[33:32], 3'b101}));
+
   wire [3:0]  tm_edge, tm_level, tm_blur, lost_now, quiet;
   wire [31:0] tm_ago;
 
@@ -131,7 +134,7 @@ module tt_um_danieltyukov_protocol_emulator (
   reg  [33:0] out_h;
   always @(posedge clk) out_h <= {x_t, push_data};
   vn_store #(.W(34)) u_out (.clk(clk), .rst_n(rst), .we(push_v ? 4'd1 << out_tail : 4'd0), .d({x_t, push_data}), .held(out_h), .q(out_q));
-  wire [33:0] out = out_q[34*out_head+:34];
+  assign out = out_q[34*out_head+:34];
 
   // ---- what the host sets. The host port's data register does not change for many clocks after a write.
   localparam [25:0] TYPICAL = {8'd128, 10'd429, 8'd152};    // the typical corner at 60 MHz, until calibrated

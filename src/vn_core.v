@@ -279,6 +279,7 @@ module vn_core #(parameter integer LEAD = 10) (
   // register result
   reg        w_en;
   reg [31:0] w_d;
+  wire [7:0]  in_level;                          // the pins as `in` sees them
   always @* begin
     w_en = go;
     case (op)
@@ -297,7 +298,7 @@ module vn_core #(parameter integer LEAD = 10) (
 
   // `in` waits for its moment; the level is taken from a short history because slots are four clocks apart
   reg  [31:0] hist;                              // pins at now - SEEN - 1 .. - 4
-  wire [7:0]  in_level = (age == 24'd0) ? pins : (age == 24'd1) ? hist[7:0] : (age == 24'd2) ? hist[15:8]
+  assign      in_level = (age == 24'd0) ? pins : (age == 24'd1) ? hist[7:0] : (age == 24'd2) ? hist[15:8]
                        : (age == 24'd3) ? hist[23:16] : hist[31:24];
   always @(posedge clk or negedge rst_n) if (!rst_n) hist <= 32'd0; else hist <= {hist[23:0], pins};
 

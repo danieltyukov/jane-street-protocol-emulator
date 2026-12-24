@@ -16,7 +16,7 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit formal model lockstep test synth test-gl web docs clean
+.PHONY: setup check lint unit formal model lockstep test synth test-gl test-routed web docs clean
 
 setup:
 	./scripts/setup.sh
@@ -26,6 +26,8 @@ check: lint unit formal model lockstep test synth test-gl
 lint:
 	$(LINT) $(SOURCES)
 	$(LINT) -DVN_CMOS5L $(SOURCES) test/delay_cells.v test/lint_cells.v
+	@# Icarus 13 refuses a signal that is used above its declaration, which the others let pass.
+	[ ! -x $(IVERILOG13)/iverilog ] || $(IVERILOG13)/iverilog -g2012 -s tt_um_danieltyukov_protocol_emulator -o /dev/null $(SOURCES)
 
 unit:
 	./test/unit/run.sh
@@ -71,6 +73,19 @@ $(SYNTH_NETLIST): $(SOURCES) info.yaml scripts/synth.sh
 
 test-gl: $(NETLIST)
 	$(call simulate,gl,$(NETLIST),$(IVERILOG13):,GATES=yes)
+
+# The chip with the cell and wire delays of a finished layout: ROUTED is the folder "final" of its LibreLane run.
+# CASES picks tests by name. Calibration and placement are the two that depend on the delays.
+CORNER ?= nom_typ_1p20V_25C
+CASES  ?= calibration|placement
+test-routed:
+	$(PY) test/routed/prepare.py $(ROUTED) $(CORNER) $(PDK_ROOT)/$(PDK)/libs.ref build/routed-$(CORNER)
+	rm -rf build/run-$(CORNER) && cp -r test build/run-$(CORNER) && cp build/routed-$(CORNER)/delays.sdf build/run-$(CORNER)/
+	cd build/run-$(CORNER) && PATH="$(IVERILOG13):$(CURDIR)/.venv/bin:$$PATH" COCOTB_TEST_FILTER="'$(CASES)'" $(MAKE) -f Makefile \
+	  PWD="$$PWD" SRC_DIR=$(CURDIR)/src GATES=yes ROUTED=$(CURDIR)/build/routed-$(CORNER) > run.log 2>&1 || { tail -40 run.log; exit 1; }
+	@! grep "SDF ERROR" build/run-$(CORNER)/run.log
+	@grep -E '\*\* TESTS=' build/run-$(CORNER)/run.log
+	cd build/run-$(CORNER) && $(PY) -m cocotb_tools.check_results results.xml
 
 # Fails until the pinout in info.yaml is filled in, as the docs workflow does.
 docs:
