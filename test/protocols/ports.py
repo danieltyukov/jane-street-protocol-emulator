@@ -864,9 +864,300 @@ async def spy_bi_wire(bench):
     return w
 
 
+# -- CryptoAuthentication's single wire: ATSHA204A data sheet, DS40002025A, sections 5, 7.3 and 8.1,
+#    https://ww1.microchip.com/downloads/en/DeviceDoc/ATSHA204A-Data-Sheet-40002025A.pdf. The answer 04 11 33 43 after a wake-up is
+#    the example of its table 5-3, and 01 23 are the first two bytes of every serial number
+
+class CryptoChip:
+    """An ATSHA204A that only knows Read, and only the serial number. slow: its own pulses are as long as they may be, or as short."""
+
+    def __init__(self, w, high, busy):
+        self.w, self.high, self.busy, self.slow, self.spoil, self.awake = w, high, busy, True, 0, False
+        self.fell = self.rose = self.start = self.ready = self.quiet = 0    # ready: may be spoken to. quiet: talks itself until then
+        self.second, self.bits, self.flag, self.log, self.answer = False, [], None, [], b""
+        w.watch(self.edge)
+
+    @staticmethod
+    def block(data):
+        data = bytes([len(data) + 3]) + data
+        check = int(f"{crc(data, 16, 0x8005, low_first=True):016b}"[::-1], 2)
+        return data + check.to_bytes(2, "little")
+
+    def edge(self, w, t, pin, level):
+        us = lambda t: t / w.units(1e-6)
+        if pin or t < self.quiet:
+            return
+        if level:
+            low, self.rose = us(t - self.fell), t
+            if not self.awake:
+                if low >= 60:
+                    self.awake, self.ready = True, t + w.units(self.high)
+                    self.bits, self.flag, self.answer = [], None, self.block(b"\x11")
+            else:
+                assert 4.10 <= low <= 4.56, f"low for {low:.2f} us: tSTART, tZLO, or a wake-up of a chip that is awake"
+            return
+        self.fell = t
+        if not self.awake:
+            return
+        if us(t - self.start) < 30:
+            assert 4.10 <= us(t - self.rose) <= 4.56 and not self.second, "tZHI"
+            self.second = True
+        else:
+            assert us(t - self.start) >= 37 and t >= self.ready, "tBIT, tWHI, tEXEC, or the rest after an answer"
+            self.start, self.second = t, False
+            w.later(t + w.units(30e-6), lambda now: self.bit(t))
+
+    def bit(self, start):
+        self.bits.append(int(not self.second))
+        if len(self.bits) % 8:
+            return
+        data = bytes(sum(b << i for i, b in enumerate(self.bits[k:k + 8])) for k in range(0, len(self.bits), 8))
+        if self.flag is None:
+            self.bits = []
+            assert data[0] in (0x77, 0x88, 0xBB, 0xCC), "not a flag"
+            if data[0] == 0x77:
+                self.flag = 0x77
+            elif data[0] == 0x88:
+                self.say(start)
+            else:
+                self.awake = False
+            self.log.append(data[0])
+        elif len(data) == data[0]:
+            self.bits, self.flag = [], None
+            right = data == self.block(data[1:-2])
+            self.answer = self.block(b"\xff" if not right else b"\x01\x23\x0a\x5c" if data[1:-2] == b"\x02\0\0\0" else b"\x03")
+            self.ready = start + self.w.units(self.busy)
+
+    def say(self, start):
+        pulse, step, turn = (8.6e-6, 78e-6, 131e-6) if self.slow else (4.6e-6, 41e-6, 64e-6)
+        u, t = self.w.units, start + self.w.units(turn)
+        data = self.answer[:-1] + bytes([self.answer[-1] ^ self.spoil])
+        for b in data:
+            for i in range(8):
+                self.w.drive(0, 0, t)
+                self.w.drive(0, None, t + u(pulse))
+                if not b >> i & 1:
+                    self.w.drive(0, 0, t + 2 * u(pulse))
+                    self.w.drive(0, None, t + 3 * u(pulse))
+                t += u(step)
+        self.quiet, self.ready = t, t + u(93e-6)
+
+
+async def swi_atmel(bench):
+    high = 200e-6 if bench.grid else 2.5e-3                                 # the simulated chip does not wait so long
+    w = await bench.open(program("swi_atmel", WAKE_HIGH=f"{high * 1.04e6:.0f}us"), modes={0: "od"})
+    chip = CryptoChip(w, high, 0)
+    assert chip.block(b"\x11") == bytes.fromhex("04 11 33 43")
+    WAKE, FETCH, SLEEP = 0, 0x88, 0xCC
+    assert await ask(w, [WAKE, FETCH], 2, 8e-3) == [0x11, 0x100]
+    chip.slow, chip.spoil = False, 0x10
+    assert await ask(w, [FETCH], 2) == [0x11, 0x101]
+    assert await ask(w, [SLEEP, FETCH], 1) == [0x200]
+    assert chip.log == [0x88, 0x88, 0xCC] and not await w.flags()
+    return w
+
+
+async def swi_atmel_read(bench):
+    """Reads the first word of the configuration, which is in every chip."""
+    high, busy = (200e-6, 400e-6) if bench.grid else (2.5e-3, 4e-3)
+    w = await bench.open(program("swi_atmel", WAKE_HIGH=f"{high * 1.04e6:.0f}us"), modes={0: "od"})
+    chip = CryptoChip(w, high, busy)
+    chip.slow = False
+    pause = int(busy / 273e-6) + 1
+    assert await ask(w, [0, 0x77 | 4 << 8 | pause << 24, 0x00000002, 0x88], 5, 20e-3) == [0x01, 0x23, 0x0A, 0x5C, 0x100]
+    w.send([0xBB])
+    await w.play(0.5e-3 + w.latency)
+    assert not chip.awake and not await w.flags()
+    return w
+
+
+# -- Sensirion SHT1x: data sheet, version 5, section 3 and table 3,
+#    https://sensirion.com/media/documents/BD45ECB5/61642783/Sensirion_Humidity_Sensors_SHT1x_Datasheet.pdf, and the application note
+#    "CRC Checksum Calculation", https://sensirion.com/media/documents/1B24FE07/6167DA16/ (Sensirion_AppNotes_..._CRC_Calculation.pdf).
+#    From the note: humidity 0931 has the checksum 1a, and a status register of 01 the checksum 3d
+
+class HumiditySensor:
+    """Starts in the middle of a command that somebody broke off. Puts its data out 250 ns after the clock has gone low."""
+
+    def __init__(self, w, takes):
+        self.w, self.takes, self.status, self.value, self.spoil, self.log = w, takes, 0, 0x0931, 0, []
+        self.bits, self.start, self.out = [0, 0, 0], 0, []
+        self.data = self.fell = self.rose = self.ready = self.ones = self.moved = 0
+        self.state = "command"
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        ns = lambda t: t / w.units(1e-6) * 1000
+        if pin == 0:
+            self.data, mine = t, ns(abs(t - self.moved)) < 5                 # moved: when the sensor itself last did
+            if w.level(1) and not mine:                                # only a transmission start does that
+                assert self.start == (3 if level else 0) and self.state == "idle", "data changes while the clock is high"
+                self.start = 1
+                if level:                                                   # 4: the clock is still high
+                    self.state, self.bits, self.start = "command", [], 4
+            elif not mine:
+                assert ns(t - self.fell) >= 15, "THO"
+        elif pin == 1 and level:
+            assert ns(t - self.fell) >= 100 and ns(t - self.rose) >= 1000, "TSCKL, FSCK"
+            self.rose = t
+            self.start = 3 if self.start == 2 else 0
+            if not self.start:
+                assert ns(t - self.data) >= 150, "TSU"
+                self.ones = self.ones + 1 if w.level(0) else 0
+        elif pin == 1:
+            assert ns(t - self.rose) >= 100, "TSCKH"
+            self.fell = t
+            if self.start == 4:
+                self.start = 0
+            elif self.start:
+                assert self.start == 1, "transmission start"
+                self.start = 2
+            elif self.ones >= 9:
+                self.state = "idle"
+                self.put(None)
+            else:
+                self.clock(t, w.level(0))
+
+    def put(self, bit):
+        """The data line from TV on: None lets it go."""
+        def now(t):
+            self.moved = t
+            self.w.drive(0, 0 if bit == 0 else None, t)
+        self.w.later(self.fell + self.w.units(250e-9), now)
+
+    def clock(self, t, bit):
+        """The clock has gone low, and `bit` was on the wire."""
+        assert t >= self.ready, "a clock before the data is ready"
+        if self.state in ("command", "status"):
+            self.bits.append(bit)
+            if len(self.bits) == 8:
+                self.byte = int("".join(map(str, self.bits)), 2)
+                self.known = self.state == "status" or self.byte in (3, 5, 6, 7, 0x1E)
+                self.put(0 if self.known else None)
+            elif len(self.bits) == 9:
+                self.put(None)
+                state, self.state, self.bits = self.state, "idle", []
+                if self.known:
+                    self.log.append(self.byte)
+                    self.carry_out(t, state)
+        elif self.state == "out":
+            self.bits.append(bit)
+            if len(self.bits) % 9 == 8:
+                self.put(None)                                              # the controller acknowledges
+            elif len(self.bits) % 9 == 0 and (bit or not self.out):
+                self.state = "idle"
+                self.put(None)
+            else:
+                self.put(self.out.pop(0))
+
+    def carry_out(self, t, state):
+        if state == "status":
+            self.status = self.byte
+        elif self.byte == 6:
+            self.state = "status"
+        elif self.byte == 0x1E:
+            self.status, self.ready = 0, t + self.w.units(11e-3)
+        else:
+            data = bytes([self.status]) if self.byte == 7 else self.value.to_bytes(2, "big")
+            start = int(f"{self.status & 15:04b}"[::-1], 2) << 4
+            check = int(f"{crc(bytes([self.byte]) + data, 8, 0x31, start):08b}"[::-1], 2) ^ self.spoil
+            self.state, self.bits = "out", []
+            self.out = [b >> i & 1 for b in data + bytes([check]) for i in range(7, -1, -1)]
+            if self.byte == 7:
+                self.put(self.out.pop(0))
+            else:                                                           # pulls the line low when it is ready, which is also bit 15
+                self.ready = t + self.w.units(self.takes)
+                self.out.pop(0)
+                self.w.later(self.ready, self.finished)
+
+    def finished(self, t):
+        self.fell = t - self.w.units(250e-9)
+        self.put(0)
+
+
+async def sht1x(bench):
+    w = await bench.open(program("sht1x"), modes={0: "od"}, low=[1])
+    sensor = HumiditySensor(w, 100e-6 if bench.grid or w.latency else 80e-3) # 80 ms is the most for 12 bits
+    assert await ask(w, [0x05], 1, 90e-3) == [0x0931]
+    assert await ask(w, [0x06 | 0x01 << 24, 0x07 | 0x80 << 8], 2) == [0, 0x01]
+    sensor.value, sensor.takes = 0x0431, 100e-6
+    assert await ask(w, [0x05 | 0x80 << 8], 1) == [0x0431]
+    sensor.spoil = 0x20
+    assert await ask(w, [0x03 | 0x80 << 8], 1) == [0x10431]
+    assert await ask(w, [0x1F], 1) == [0x20000]                             # no such command
+    sensor.spoil = 0
+    assert await ask(w, [0x1E], 1) == [0] and sensor.status == 0
+    if not bench.grid:                                                      # the simulated chip does not wait 11 ms for this
+        assert await ask(w, [0x03], 1, 20e-3) == [0x0431]
+    assert sensor.log[:7] == [5, 6, 1, 7, 5, 3, 0x1E] and not await w.flags()
+    return w
+
+
+async def sht1x_stuck(bench):
+    """A sensor that acknowledges and then never finishes."""
+    w = await bench.open(program("sht1x", LONG="50us"), modes={0: "od"}, low=[1])
+    HumiditySensor(w, 1e-3)
+    assert await ask(w, [0x05], 1) == [0x40000]
+    assert not await w.flags()
+    return w
+
+
+# -- TX-2B and RX-2B: data sheet of Silan Semiconductors, revision 1.0, "Code format" on pages 5 and 6 and the decoding tolerance of
+#    20 % on page 3, https://www.hobbielektronika.hu/forum/getfile.php?id=41350. Realtek's own sheet of the TX2 and RX2 has no such
+#    page. The numbers of pulses for each function are those of its table
+
+async def rc_tx2(bench):
+    unit = 5e-6 if bench.grid else 100e-6 if bench.latency else 500e-6      # 100 times as fast on the simulated chip
+    w = await bench.open(program("rc_tx2", UNIT=f"{unit * 1e6:.0f}us"), modes={1: "in"}, low=[0, 1])
+    FORWARD, TURBO, RIGHT, END = 10, 22, 64, 4
+    await w.play(20e-6)
+    begin = w.now
+    assert not w.level(0)
+    w.send([FORWARD | 2 << 8, END | 1 << 8])
+    await w.play((2 * (16 + 20) + 16 + 8 + 4) * unit + 4 * w.latency)
+    wave = [(t / w.units(unit), level) for t, level in w.wave[0] if t >= begin]
+    edges = [(b, level) for (_, before), (b, level) in zip([(0, 0)] + wave, wave) if before != level]
+    assert edges[0][1] == 1 and edges[-1][1] == 0
+    times = [b - a for (a, _), (b, _) in zip(edges, edges[1:])]             # high, low, high and so on, the last low left out
+    pulses_sent = ""
+    for high, low in zip(times[::2], times[1::2] + [1]):
+        between = low > 1 and pulses_sent.count("S") == 19                  # the host may be late with its second word
+        assert abs(low - 1) < 0.01 or between, "low part"
+        assert abs(high - 1) < 0.01 or abs(high - 3) < 0.01, f"high for {high:.2f} units"
+        pulses_sent += "L" if high > 2 else "S"
+    assert pulses_sent == 2 * ("LLLL" + 10 * "S") + "LLLL" + 4 * "S"
+
+    def transmit(t, speed, *counts):
+        """What a transmitter sends whose oscillator is off."""
+        for n in counts:
+            for high in 4 * [3] + n * [1]:
+                w.drive(1, 1, w.units(t))
+                w.drive(1, 0, w.units(t + high * unit / speed))
+                t += (high + 1) * unit / speed
+        return t
+
+    now = lambda: w.now / w.units(1e-3) * 1e-3
+    for speed, function in (1.0, RIGHT), (0.8, TURBO), (1.2, FORWARD):
+        t = now() + 5 * unit
+        seen = len(w.words[1])
+        end = transmit(t, speed, TURBO, function, END)
+        await w.play(end - now() + 5 * unit + 3 * w.latency)
+        assert w.words[1][seen:] == [TURBO, function, 0x100 | END], f"speed {speed}"
+    seen = len(w.words[1])                                                  # three long pulses are no start, nor is a pulse of 1 ms
+    t = now() + 5 * unit
+    for high in 3 * [3] + 10 * [1] + [3, 2, 3, 3] + 10 * [1]:
+        w.drive(1, 1, w.units(t))
+        w.drive(1, 0, w.units(t + high * unit))
+        t += (high + 1) * unit
+    await w.play(t - now() + 5 * unit + 3 * w.latency)
+    assert len(w.words[1]) == seen and not await w.flags() and not await w.flags(1)
+    return w
+
+
 CASES = {"dynamixel": dynamixel, "dynamixel_57600": lambda bench: dynamixel(bench, 57600), "sdi12": sdi12,
          "updi": updi, "ch32_swio": ch32_swio, "c2": c2, "pic_icsp": pic_icsp,
-         "spy_bi_wire": spy_bi_wire,
+         "spy_bi_wire": spy_bi_wire, "swi_atmel": swi_atmel, "swi_atmel_read": swi_atmel_read,
+         "sht1x": sht1x, "sht1x_stuck": sht1x_stuck, "rc_tx2": rc_tx2,
          "updi_nobody": updi_nobody,
          "dshot": lambda bench: dshot(bench, 600000), "dshot_bidirectional": lambda bench: dshot(bench, 600000, True),
          "dshot300_bidirectional": lambda bench: dshot(bench, 300000, True)}
