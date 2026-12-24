@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from protocols import more
+from protocols import more, sound
 from protocols.bench import ModelBench
 from test_protocols import SlowerHost, SlowHost
 
@@ -12,3 +12,7 @@ from test_protocols import SlowerHost, SlowHost
 @pytest.mark.parametrize("name", more.CASES)
 def test_another(name, host):
     asyncio.run(more.CASES[name](host))
+
+
+def test_bits_of_13_and_a_third_clocks():
+    asyncio.run(sound.i2s_analyzer(ModelBench, clock=40))
