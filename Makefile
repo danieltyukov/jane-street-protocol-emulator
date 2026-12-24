@@ -14,18 +14,22 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit test synth test-gl docs clean
+.PHONY: setup check lint unit model test synth test-gl docs clean
 
 setup:
 	./scripts/setup.sh
 
-check: lint unit test synth test-gl
+check: lint unit model test synth test-gl
 
 lint:
 	$(VERILATOR) --lint-only -Wall -Wno-DECLFILENAME $(SOURCES)
 
 unit:
 	./test/unit/run.sh
+
+# Protocol programs on the reference model, judged by device models and by sigrok if it is installed.
+model:
+	$(PY) -m pytest -q test/model
 
 # Each simulation gets its own copy of test/, so they can run at the same time.
 define simulate

@@ -1,0 +1,133 @@
+# Vernier: instruction set
+
+Status: first complete draft, 24 December 2026. The assembler, the reference model and the RTL are written from
+this page. Where they disagree, this page decides or is corrected.
+
+## What a program sees
+
+- Four threads. Each runs one instruction every four clocks (15 million a second at 60 MHz).
+- Program memory: 1024 words of 32 bits, shared. Data memory: 256 words of 32 bits, shared.
+- Eight registers of 32 bits per thread, `r0` to `r7`. All are ordinary registers.
+- `T`, the thread's time cursor.
+- Eight protocol pins, `p0` to `p7`.
+
+**Time** is an unsigned 32-bit number in units of 1/256 clock (65 ps at 60 MHz). It wraps after 2^24 clocks, about
+0.28 s, so two times are compared by the sign of their difference and must be less than 0.14 s apart. Longer
+pauses are made of several `wait`s.
+
+## Formats
+
+    31    27 26 24 23 21 20 18 17                 0
+    | op    | rd  | ra  | rb  | imm               |
+
+Fields an instruction does not use must be zero.
+
+## Instructions
+
+### Arithmetic
+
+| Op | Form | Effect |
+|---|---|---|
+| 1 | `add/sub/and/or/xor/shl/shr/sar rd, ra, rb` | function in imm[2:0] |
+| 2 | the same with a constant: `add rd, ra, imm` | function in the rb field, imm sign-extended from 18 bits |
+| 3 | `li rd, imm` | imm[23:0] sign-extended |
+| 4 | `lih rd, imm` | replaces rd[31:24] |
+
+Shifts use the low five bits of their second operand.
+
+### Control
+
+| Op | Form | Effect |
+|---|---|---|
+| 0 | `halt` | stops the thread and raises its done flag |
+| 5 | `beq/bne/blt/bge/bltu/bgeu ra, rb or constant, target` | condition in rd, target in imm[9:0]. With imm[10] set, the second operand is the signed 10-bit constant {rb, imm[17:11]} |
+| 6 | `jal rd, target` | rd = address of the next instruction |
+| 7 | `jr ra` | |
+
+### Memory
+
+| Op | Form | Effect |
+|---|---|---|
+| 8 | `ld rd, [ra + imm]` | word address, imm[7:0] |
+| 9 | `st rb, [ra + imm]` | |
+
+### Time
+
+| Op | Form | Effect |
+|---|---|---|
+| 10 | `adv imm` | T = T + imm, 27 bits unsigned (up to 8.7 ms) |
+| 11 | `adv ra` | T = T + ra |
+| 12 | `sync imm` | T = now + imm, unless T is already later than that. Opens a lead over the present after a pause, and never moves T back. A T that has passed stays passed, however long the pause |
+| 13 | `gett rd` / `now rd` / `sett ra` | imm[1:0] = 0, 1, 2 |
+| 14 | `wait imm` | holds the thread until now is at least T + imm (signed) |
+
+### Pins
+
+| Op | Form | Effect |
+|---|---|---|
+| 15 | `pin mask, value` | at T, drive the pins in mask to the bits in value. mask = imm[15:8], value = imm[7:0] |
+| 16 | `pin mask, ra` | the same with the value from ra[7:0] |
+| 17 | `edge rd, kind, ra, target` | waits for the first edge of that kind on the thread's timed pin that comes no earlier than one clock before T. Older edges are dropped as soon as T has moved past them, and each edge is used once, so the result does not depend on how fast the program runs. The clock of tolerance is there because T and the measured time may differ by the calibration error. rd and T become its time. kind imm[11:10]: 1 rise, 2 fall, 3 either. If none comes before T + ra, jumps to target with T and rd unchanged |
+| 18 | `in rd` | rd = level of all eight pins at time T. Waits until that moment has passed |
+
+A pin in open-drain mode is released by driving it to 1.
+
+### Bit engine
+
+| Op | Form | Effect |
+|---|---|---|
+| 21 | `send ra, n` | sends n bits of ra (1 to 32) from T on, one per bit period, in the configured line code. T moves to the end of the last bit |
+| 22 | `recv n` | takes n samples from T on, one per bit period, half a period into each bit. T moves as in `send` |
+| 23 | `both ra, n` | sends and receives over the same n bits |
+| 24 | `get rd` | waits for the samples of the last `recv` or `both` |
+
+`send` returns once its bits are queued, so a program can prepare the next word while this one leaves.
+
+### Host and threads
+
+| Op | Form | Effect |
+|---|---|---|
+| 19 | `cfg index, ra` | writes a setting, index in imm[4:0] |
+| 20 | `cfg index, imm` | index in bits 26:22, value in bits 21:0, unsigned |
+| 25 | `push ra` | one word to the host. Waits while the mailbox is full |
+| 26 | `pop rd` | one word from the host. Waits for it |
+| 27 | `signal mask` | sets the event flags of the threads in mask, imm[3:0] |
+| 28 | `await` | waits for the thread's own event flag and clears it |
+
+Unused operation codes stop the thread and set its fault flag.
+
+## Settings, per thread
+
+| Index | Name | Meaning |
+|---|---|---|
+| 0 | `period` | bit period in 1/256 clock |
+| 1 | `data` | pin that `send` drives (bits 2:0), complement pin (6:4) and its enable (7) |
+| 2 | `clock` | clock pin (2:0), enable (3), idle level (4), phase (5) |
+| 3 | `timed` | bits 2:0: pin on the thread's edge timer. Bit 3: the timer collects edges. Bits 6:4: pin that `recv` samples. When both are the same pin the sample is taken at its exact time, otherwise at the nearest clock |
+| 4 | `code` | 0 plain, 1 toggle on zero (NRZI), 2 Manchester, 3 pulse width. Bit 4: most significant bit first |
+| 5 | `high0` | pulse width of a 0 in 1/256 clock |
+| 6 | `high1` | pulse width of a 1 in 1/256 clock |
+| 7 | `stuff` | bits 3:0: insert a bit after this many. Bit 4: count equal bits (CAN) instead of ones (USB) |
+| 8 | `poly` | CRC polynomial |
+| 9 | `crc` | CRC value: write to start, and read back with `ld` at address 0x100 |
+| 10 | `crclen` | CRC width, reflection and what feeds it |
+| 11 | `follow` | clock recovery (not in the model yet): how strongly an edge on the timed pin pulls T while receiving |
+
+## Settings, per pin, written by the host
+
+| Name | Meaning |
+|---|---|
+| `mode` | input, push-pull or open drain |
+| `skew` | signed, up to 4 clocks either way in 1/256 clock. Moves every edge of the pin. The running program does not notice |
+
+## What can go wrong, and how it shows
+
+Each flag stays set until the host clears it. The first late action's time is kept for the host.
+
+| Flag | Meaning |
+|---|---|
+| `late` | an action reached the pin stage after its time |
+| `close` | two changes of one pin came too close for the edge placer |
+| `blur` | a pulse shorter than a clock on the timed pin |
+| `lost` | an input edge arrived while the edge queue was full |
+| `fault` | an unused operation code |

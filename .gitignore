@@ -16,3 +16,5 @@ test/gate_level_netlist.v
 /tt/
 /.venv/
 /build/
+__pycache__/
+.pytest_cache/
