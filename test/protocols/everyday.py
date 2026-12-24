@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The examples of the RP2040's PIO, and things found at home. Each judge follows the public description named above it and sees only the wire."""
+"""The examples of the RP2040's PIO, and things found at home. Each judge follows the description named above it and sees only the
+wire."""
 import random
 
 from protocols.bench import program
@@ -735,6 +736,132 @@ async def ltc(bench):
     return w
 
 
+# -- PS/2, computer side: http://www.burtonsys.com/ps2_chapweske.htm (A. Chapweske, "The PS/2 Mouse/Keyboard Protocol") and the times
+#    T1 to T9 of https://www.networktechinc.com/ps2-prots.html. The scan code 15h of Q is the example of the first. What is said here,
+#    AA, ED, FA, 02, FA, is from the dialog between a computer and its keyboard that the same author recorded:
+#    https://web.archive.org/web/2016/http://www.computer-engineering.org/ps2keyboard/
+
+class Keyboard:
+    """Makes the clock in both directions, waits when the computer holds it low, and sends again what was cut off."""
+
+    def __init__(self, w, half=30e-6, setup=25e-6, dat=0, clk=1):
+        self.w, self.half, self.setup, self.dat, self.clk = w, half, setup, dat, clk           # setup is T1, 5 to 25 us
+        self.queue, self.got, self.option, self.acks, self.asleep, self.delay = [], [], False, True, False, 0.2e-3
+        self._run(self._live())
+
+    def _run(self, steps):
+        wait = next(steps)
+        self.w.later(self.w.now + self.w.units(wait), lambda t: self._run(steps))
+
+    def _live(self):
+        high = 0
+        while True:
+            yield 10e-6
+            high = high + 10e-6 if self.w.level(self.clk) else 0
+            if high and not self.asleep and not self.w.level(self.dat):
+                yield from self._listen()
+                high = 0
+            elif high > 50e-6 and self.queue and not self.asleep:
+                yield from self._talk(self.queue[0])
+                high = 0
+
+    def _talk(self, item):
+        """A plain byte, or a byte with a fault: "parity", "start", "stop", or the number of the bit after which the clock stops."""
+        byte, fault = item if isinstance(item, tuple) else (item, None)
+        parity = 1 - bin(byte).count("1") % 2
+        bits = [int(fault == "start"), *bits_of(byte, 8), parity ^ (fault == "parity"), int(fault != "stop")]
+        for n, b in enumerate(bits):
+            if n == fault:
+                yield 0.5e-3
+                break
+            self.w.drive(self.dat, None if b else 0)
+            yield self.setup
+            if not self.w.level(self.clk):                                                  # the computer wants the line
+                self.w.drive(self.dat, None)
+                return
+            self.w.drive(self.clk, 0)
+            yield self.half
+            self.w.drive(self.clk, None)
+            yield self.half - self.setup
+        self.w.drive(self.dat, None)
+        self.queue.pop(0)
+
+    def _listen(self):
+        w, s = self.w, self.w.units(1)
+        (fell, _), (rose, _) = w.wave[self.clk][-2:]
+        assert (rose - fell) / s >= 99.99e-6 and fell < w.wave[self.dat][-1][0] < rose, "clock low for 100 us, data low, clock high"
+        yield self.delay
+        bits = []
+        for _ in range(10):
+            w.drive(self.clk, 0)
+            yield self.half
+            w.drive(self.clk, None)
+            rose = w.now
+            yield self.half
+            assert w.wave[self.dat][-1][0] <= rose + w.units(1e-6), "data may change only while the clock is low"
+            bits.append(w.level(self.dat))
+        assert bits[9] == 1, "stop bit"
+        if self.acks:
+            w.drive(self.dat, 0)
+        yield 5e-6
+        w.drive(self.clk, 0)
+        yield self.half
+        w.drive(self.clk, None)
+        w.drive(self.dat, None)
+        byte = word_of(bits[:8])
+        if sum(bits[:9]) % 2 == 0:
+            self.queue.append(0xFE)                                                         # say that again
+        elif self.acks:
+            self.got.append(byte)
+            self.queue.extend([0xEE] if byte == 0xEE and not self.option else [0xFA])
+            self.option = byte == 0xED
+
+
+async def ps2_host(bench):
+    w = await bench.open(program("ps2_host"), modes={0: "od", 1: "od"})
+
+    async def hears(words, seconds):
+        w.words[0].clear()
+        await w.play(seconds + 6 * w.latency, until=lambda: len(w.words[0]) >= len(words))
+        assert w.words[0] == words, [hex(x) for x in w.words[0]]
+
+    keyboard = Keyboard(w)
+    keyboard.queue += [0xAA]                                                                 # its test after power up has passed
+    await hears([0xAA], 1.5e-3)
+    w.send([0xED], 1)                                                                       # set the lights
+    await hears([0x200, 0xFA], 3e-3)
+    keyboard.queue += [(0x1C, "parity")]
+    await hears([0x11C], 1.5e-3)
+    assert keyboard.got == [0xED] and not await w.flags()
+    if w.grid:                                                                              # enough for the simulated chip
+        return w
+    keyboard.half, keyboard.setup = 50e-6, 5e-6                                             # 10 kHz
+    keyboard.delay = 14.7e-3                                                                # the first clock may take 15 ms
+    w.send([0x02], 1)                                                                       # num lock on
+    await hears([0x200, 0xFA], 19e-3)
+    keyboard.delay = 0.2e-3
+    keyboard.queue += [0x15, 0xF0, 0x15, (0x15, "start"), (0xF0, "stop"), (0x15, 5), 0x5A]
+    await hears([0x15, 0xF0, 0x15, 0x115, 0x1F0, 0x100, 0x5A], 12e-3)
+    assert keyboard.got == [0xED, 0x02]
+    for k in range(8):                                                                      # both begin at almost the same time
+        await w.play(0.4e-3)
+        keyboard.queue += [0x1C]
+        await w.play(k * 25e-6)
+        w.send([0xEE], 1)                                                                   # echo
+        w.words[0].clear()
+        await w.play(5e-3 + 4 * w.latency, until=lambda: len(w.words[0]) == 3)
+        assert w.words[0] in ([0x1C, 0x200, 0xEE], [0x200, 0x1C, 0xEE], [0x200, 0xEE, 0x1C]), [hex(x) for x in w.words[0]]
+    keyboard.acks = False
+    w.send([0xF4], 1)
+    await hears([0x300], 3e-3)
+    keyboard.asleep = True
+    w.send([0xF4], 1)
+    await hears([0x300], 16e-3)
+    await w.play(0.2e-3)
+    assert w.level(0) == w.level(1) == 1 and not await w.flags() and not await w.flags(1)
+    return w
+
+
 CASES = {"apa102": apa102, "pwm": pwm, "manchester": manchester, "diff_manchester": diff_manchester, "clocked_input": clocked_input,
          "logic_analyzer": logic_analyzer, "quadrature_decoder": quadrature_decoder, "adb": adb, "psx_pad": psx_pad, "sbus": sbus,
-         "ltc": ltc}
+         "ltc": ltc, "ps2_host": ps2_host}
