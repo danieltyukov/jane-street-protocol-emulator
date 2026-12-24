@@ -131,3 +131,8 @@ async def spi_flash(dut):
 async def usb_mouse(dut):
     """A computer finds the mouse, gives it an address, reads what it is and asks for movements."""
     await targets.usb_mouse(Chip(dut))
+
+
+@cocotb.test()
+async def ethernet_rx(dut):
+    await targets.ethernet_rx(Chip(dut), sizes=(60, 61), rate=10.001e6, jitter=10e-9)

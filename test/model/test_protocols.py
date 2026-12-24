@@ -121,3 +121,9 @@ def test_usb_mouse_sigrok(tmp_path):
                  "usb_packet:signalling=low-speed,usb_request", "usb_request", tmp_path)
     assert len(got) == 15 and got[10].endswith("[ ] : STALL") and all(x.endswith(": ACK") for i, x in enumerate(got) if i != 10)
     assert got[1] == "SETUP out: [ 00 05 2A 00 00 00 00 00 ][ ] : ACK" and got[-3] == "BULK in: [ 01 05 FD ] : ACK"
+
+
+@pytest.mark.parametrize("line", [dict(rate=10.001e6), dict(rate=9.999e6), dict(jitter=12e-9), dict(lost=5), dict(lost=16),
+                                  dict(sizes=(46, 47, 900))], ids=str)
+def test_ethernet_rx(line):
+    run(targets.ethernet_rx, **line)

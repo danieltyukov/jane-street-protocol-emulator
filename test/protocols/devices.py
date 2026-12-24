@@ -373,6 +373,20 @@ def ethernet_frames(wave, bit=100e-9):
     return frames
 
 
+def ethernet_send(world, start, data, pin=2, rate=10e6, lost=0, jitter=0.0, seed=1):
+    """Another station's frame on a pin, `start` seconds from now, checksum included in data. Its first `lost` bits do
+    not make it through, and each edge comes up to `jitter` seconds early or late. Returns when the line is quiet."""
+    coin, half = random.Random(seed), world.units(0.5 / rate)
+    bits = [b >> i & 1 for b in bytes([0x55] * 7 + [0xD5]) + data for i in range(8)][lost:]
+    levels = [x for b in bits for x in (1 - b, b)] + [1] * 6 + [0]
+    t = world.now + world.units(start)
+    for before, level in zip([0] + levels, levels):
+        if level != before:
+            world.drive(pin, level, t + world.units(coin.uniform(-jitter, jitter)))
+        t += half
+    return (t - world.now) / world.units(1)
+
+
 class I2cController:
     """Plays a list of transfers against the chip: ("w", bytes) and ("r", count). A read follows with a repeated start,
     a write after a stop. Does not support clock stretching. Results are read off the pins later."""

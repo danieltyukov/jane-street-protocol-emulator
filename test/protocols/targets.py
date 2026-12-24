@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The chip as the device: something else gives the clock and asks."""
+import random
+import zlib
+
 from protocols.bench import program
-from protocols.devices import I2cController, SpiController, UsbHost
+from protocols.devices import I2cController, SpiController, UsbHost, ethernet_send
 
 
 async def i2c_memory(bench, rate=400000):
@@ -66,5 +69,29 @@ async def usb_mouse(bench, rate=1.5e6):
         host.more(("alive",), ("interrupt", 1, 8), ("interrupt", 1, None))
         await w.play(200e-6, until=lambda: host.done)
         assert host.results[-2:] == [report, "nak"]
+    assert not await w.flags()
+    return w
+
+
+async def ethernet_rx(bench, sizes=(60, 61, 99), seed=1, **line):
+    """Frames from another station, with a link pulse, a frame with a wrong bit and noise in between."""
+    coin = random.Random(seed)
+    w = await bench.open(program("ethernet_rx"), modes={2: "in"}, low=[2])
+    w.drive(2, 0)
+    seal = lambda data: data + zlib.crc32(data).to_bytes(4, "little")
+    for i, size in enumerate(sizes):
+        frame = coin.randbytes(size)
+        w.drive(2, 1, w.now + w.units(10e-6))                       # a link pulse
+        w.drive(2, 0, w.now + w.units(10.1e-6))
+        await w.play(60e-6)
+        spoiled = bytearray(seal(frame))
+        spoiled[coin.randrange(size)] ^= 1 << coin.randrange(8)
+        await w.play(ethernet_send(w, 1e-6, bytes(spoiled), seed=seed + i, **line) + 2.2e-6 * size + 10e-6)
+        assert not w.words[2]
+        await w.play(ethernet_send(w, 1e-6, seal(frame), seed=seed + i, **line) + 2.2e-6 * size + 10e-6 + size / 4 * w.latency,
+                     until=lambda: len(w.words[2]) == 1 + (size + 3) // 4)
+        length, *words = w.words[2]
+        assert length == size and b"".join(x.to_bytes(4, "little") for x in words)[:size] == frame
+        w.words[2].clear()
     assert not await w.flags()
     return w
