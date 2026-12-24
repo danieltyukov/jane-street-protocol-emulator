@@ -158,8 +158,10 @@ def check(fault, chip):
             if shutil.which("sby") and (fault is None or fault[0][:-2] in PROOFS):
                 for block in [x for x in PROOFS if fault is None or fault[0] == f"{x}.v"]:
                     r = subprocess.run([str(ROOT / "test/formal/run.sh"), str(src), block], capture_output=True, text=True, timeout=900)
-                    if r.returncode:                                      # 2: sby has a counterexample
-                        return ("caught", "proof") if r.returncode == 2 else ("error", f"the proof did not run: {tail(r.stdout + r.stderr)}")
+                    if r.returncode == 2:                                 # sby has a counterexample
+                        return "caught", "proof"
+                    if r.returncode and fault is None:                    # with a fault, the other tests go on
+                        return "error", f"the proof did not run: {tail(r.stdout + r.stderr)}"
             subprocess.run(["iverilog", "-g2012", "-DVN_FAST", "-P", "tb_pause.JUMPS=5", "-s", "tb_pause", "-o", f"{d}/w", *design,
                             str(ROOT / "test/unit/tb_pause.v")], check=True, capture_output=True)
             r = subprocess.run(["vvp", "-n", f"{d}/w"], capture_output=True, text=True, timeout=120)
@@ -226,6 +228,8 @@ def main():
         name, i, rule, old, new = every[n]
         with table.open("a") as f:
             f.write(f"{n}\t{verdict}\t{by}\t{name}:{i + 1}\t{rule}\t{old.strip()}\t{new.strip()}\n")
+    if not shutil.which("sby"):
+        print("sby is not installed: the proofs are left out")
     verdict, by = check(None, a.chip)                # first: if the design as it is fails, no verdict means anything
     if verdict != "not caught":
         sys.exit(f"the design as it is fails, so nothing was tried: {by}")
