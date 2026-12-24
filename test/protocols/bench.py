@@ -39,6 +39,8 @@ class ModelBench(World):
             self.set_pull(pin, 0)
         self.words = [[] for _ in range(4)]
 
+    skipped = 0                                    # the model waits out every pause
+
     @classmethod
     async def open(cls, prog, **kw):
         return cls(prog, **kw)

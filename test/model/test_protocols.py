@@ -36,6 +36,14 @@ def test_action_without_a_time():
     run(promises.action_without_a_time)
 
 
+def test_slow_bits_followed():
+    run(promises.slow_bits_followed)
+
+
+def test_action_after_a_busy_wait():
+    run(promises.action_after_a_busy_wait, 0.001)
+
+
 def test_action_far_ahead():
     run(promises.action_far_ahead, 0.1)
 

@@ -161,6 +161,17 @@ async def action_without_a_time(dut):
 
 
 @cocotb.test(skip=not RTL)
+async def slow_bits_followed(dut):
+    await promises.slow_bits_followed(Chip(dut))
+
+
+@cocotb.test(skip=not RTL)
+@cocotb.parametrize(seconds=[0.1, 0.2])
+async def action_after_a_busy_wait(dut, seconds):
+    await promises.action_after_a_busy_wait(Chip(dut), seconds)
+
+
+@cocotb.test(skip=not RTL)
 async def action_far_ahead(dut):
     await promises.action_far_ahead(Chip(dut), 0.1)
 

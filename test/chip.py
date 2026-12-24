@@ -29,6 +29,8 @@ class Chip:
     always = "CALIBRATE" in os.environ
     known = None
 
+    skipped = 0                                     # what `pause` has left out, in 1/256 clock
+
     def __init__(self, dut, duty=0.5):
         self.dut, self.clock, self.tasks, self.high = dut, 60e6, [], round(duty * PERIOD)
 
@@ -169,6 +171,7 @@ class Chip:
             now, view = int(chip.now.value), int(chip.view.value)
             await Timer(2, "ns")
             chip.now.value, chip.view.value = now + jump & 0xFFFFFF, view + jump & 0xFFFFFF
+            self.skipped += jump * 256
             await self._clocks(100)
             left -= jump
 
