@@ -48,6 +48,12 @@ def test_spi_sigrok(tmp_path, mode):
     assert [int(x, 16) for x in got] == buses.BYTES
 
 
+@pytest.mark.parametrize("setup,hold", [(4.1e-9, 2.6e-9), (0.9e-9, 6.3e-9)])
+def test_margins(setup, hold):
+    found = run(buses.margins, setup, hold)
+    assert abs(found[0] - setup) < 0.1e-9 and abs(found[1] - hold) < 0.1e-9
+
+
 @pytest.mark.parametrize("stretch", [0.0, 5e-6])
 def test_i2c(stretch):
     run(buses.i2c, stretch)

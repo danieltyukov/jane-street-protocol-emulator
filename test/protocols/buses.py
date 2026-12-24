@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from protocols.bench import program
-from protocols.devices import I2cTarget, SpiTarget
+from protocols.devices import FussySpiTarget, I2cTarget, SpiTarget
 
 BYTES = [0x9F, 0x00, 0xFF, 0x55, 0x81]
 START, STOP, READ, NACK = 0x100, 0x200, 0x400, 0x800
@@ -17,6 +17,33 @@ async def spi(bench, mode, rate):
     assert w.words[0] == [0xA5] + [x ^ 0xFF for x in BYTES[:-1]]
     assert not await w.flags() and w.level(3) == 1
     return w
+
+
+async def margins(bench, setup, hold):
+    """Finds the setup and hold time of a device from nothing but its answers, by moving the data pin while the program
+    runs unchanged. Returns both in seconds."""
+    rate, half = 10000000, 3 * 256
+    w = await bench.open(program("spi_controller", RATE=rate), modes={2: "in"}, calibrate=True)
+    FussySpiTarget(w, 0, setup, hold)
+
+    async def works(skew):
+        await w.set_skew(0, skew)
+        done = len(w.words[0]) + 3
+        w.send([0x55, 0xCA, 0x100])
+        await w.play(10e-6 + 8 * w.latency, until=lambda: len(w.words[0]) == done)
+        await w.play(1e-6)
+        return w.words[0][-3:] == [0xA5, 0xAA, 0x35]
+
+    limits = []
+    for bad in (half + 40, -half - 40):
+        good = 0
+        assert await works(good) and not await works(bad)
+        while abs(bad - good) > 1:
+            middle = (good + bad) // 2
+            good, bad = (middle, bad) if await works(middle) else (good, middle)
+        limits.append(half - abs(good))
+    assert not await w.flags()
+    return [x / w.units(1) for x in limits]
 
 
 async def i2c(bench, stretch=0.0):

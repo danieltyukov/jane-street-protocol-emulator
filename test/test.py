@@ -80,6 +80,15 @@ async def spi(dut, mode):
 
 
 @cocotb.test()
+@cocotb.parametrize(limits=[(4.1e-9, 2.6e-9), (0.9e-9, 6.3e-9)])
+async def margins(dut, limits):
+    """The chip measures a device whose setup and hold times are known, and has to find them."""
+    found = await buses.margins(Chip(dut), *limits)
+    dut._log.info("setup and hold in ns: %s, measured %s", *([round(x * 1e9, 2) for x in y] for y in (limits, found)))
+    assert all(abs(a - b) < 0.45e-9 for a, b in zip(limits, found))
+
+
+@cocotb.test()
 async def i2c(dut):
     await buses.i2c(Chip(dut), stretch=5e-6)
 

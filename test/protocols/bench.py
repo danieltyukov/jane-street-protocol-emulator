@@ -28,7 +28,7 @@ class ModelBench(World):
     grid = 0.0                       # how far an edge may be from where it was asked for, in seconds
     latency = 0.0                    # what a word costs the host, in seconds
 
-    def __init__(self, prog, modes=None, skew=None):
+    def __init__(self, prog, modes=None, skew=None, calibrate=False):
         super().__init__(prog)
         for pin, mode in (modes or {}).items():
             self.mode[pin] = mode
@@ -42,6 +42,9 @@ class ModelBench(World):
 
     def send(self, words, thread=0):
         self.mail[thread].extend(words)
+
+    async def set_skew(self, pin, skew):
+        self.skew[pin] = skew
 
     async def store(self, words, address=0):
         """The host fills data memory."""

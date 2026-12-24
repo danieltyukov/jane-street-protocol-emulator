@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Judges for the protocol tests. They see only pin waveforms in seconds and know nothing about the chip."""
+import random
+
 
 
 def level_at(wave, t):
@@ -64,6 +66,33 @@ class SpiTarget:
                     self.out, self.word, self.n = self.word ^ 0xFF, 0, 0
             else:
                 self._show(t)
+
+
+class FussySpiTarget(SpiTarget):
+    """Reads a 0 or a 1 at random when its data moves less than `setup` before or `hold` after the sampling edge."""
+
+    def __init__(self, world, mode, setup, hold):
+        super().__init__(world, mode)
+        self.setup, self.hold, self.moved, self.sampled = world.units(setup), world.units(hold), None, None
+        self.coin = random.Random(1)
+
+    def _misread(self):
+        flip = self.coin.getrandbits(1)
+        if self.n:
+            self.word ^= flip
+        else:
+            self.out, self.got[-1] = self.out ^ flip, self.got[-1] ^ flip
+
+    def edge(self, w, t, pin, level):
+        super().edge(w, t, pin, level)
+        if pin == self.mosi:
+            if self.active and self.sampled is not None and t - self.sampled < self.hold:
+                self._misread()
+            self.moved = t
+        elif pin == self.sck and self.active and (level != self.cpol) != bool(self.cpha):
+            self.sampled = t
+            if self.moved is not None and t - self.moved < self.setup:
+                self._misread()
 
 
 class I2cTarget:

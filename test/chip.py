@@ -37,6 +37,7 @@ class Chip:
         self.words, self.queue = self.host.received, [[] for _ in range(4)]
         await self.host.check()
         self.calibration = await self.host.calibrate() if calibrate else None
+        self.modes = modes or {}
         for p in range(8):
             await self.host.pin(p, (modes or {}).get(p, "pp"), (skew or {}).get(p, 0))
         await self.host.load(prog)
@@ -112,6 +113,9 @@ class Chip:
         ui.value = 4
         await self._clocks(5)
         return got
+
+    async def set_skew(self, pin, skew):
+        await self.host.pin(pin, self.modes.get(pin, "pp"), skew)
 
     async def store(self, words, address=0):
         await self.host.write(0x400 + address, *words)
