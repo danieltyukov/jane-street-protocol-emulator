@@ -228,7 +228,7 @@ async def clean_start(dut):
         pop  r2
         push r2
         halt"""))
-    await w.play(5e-6)
+    await w.play(20e-6, until=lambda: len(w.words[1]) == 2)
     assert w.words[1] == [0, 0xF5], w.words[1]
     w.send([7], thread=1)
     await w.play(20e-6, until=lambda: len(w.words[1]) == 3)
