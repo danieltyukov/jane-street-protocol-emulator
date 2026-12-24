@@ -9,13 +9,49 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-The design is not written yet. The top module currently holds the placeholder logic of the Tiny Tapeout template:
-`uo_out = ui_in + uio_in`, with all bidirectional pins set as inputs.
+Vernier runs communication protocols from firmware. Its programs do not toggle pins; they say at what time an edge has
+to happen, in steps of 1/256 clock, and hardware puts it there with calibrated delay lines. Input edges are timed
+the same way. Four threads run independently, each with a bit engine for clocks, line codes, bit stuffing and CRC.
+
+Because the position of an edge is a number, a register can shift all edges of a pin while a program runs
+unchanged. That turns every protocol program into a measurement of the connected device: move the data closer to
+the clock until the device misreads, and read off its real setup and hold time.
+
+A host loads programs and exchanges words with them over SPI (mode 0, most significant bit first, up to a quarter
+of the clock for writing and an eighth for reading). A frame is a 16-bit header, `write (1 bit), 000, address
+(12 bits)`, then any number of 32-bit words. Reads have 8 idle bits after the header. While the header goes in, the
+status comes out: interrupt, mailbox taken, fault, flag set, running threads (4), words waiting for the host (3), the
+thread the first of them comes from (2), and `101`.
+
+| Address | Contents |
+|---|---|
+| `000`-`1ff` | program memory, 512 words, reachable while a thread is stopped |
+| `400`-`4ff` | data memory, 256 words |
+| `800` | identity, `564e5231` ("VNR1") |
+| `801` | write: bits 3:0 start threads, 7:4 stop them. Read: 3:0 running, 7:4 faulted |
+| `802` | flags, cleared by writing ones: 3:0 late, 7:4 blur, 11:8 lost, 19:12 close (per pin). 21:20: the thread that was late first |
+| `804` | next word from the threads |
+| `805` | calibration: 7:0 output steps in half a clock, 17:8 input step in 1/16384 clock, 25:18 high part of the clock in 1/256 |
+| `806` | bit 3: the edge timers listen to the output of pin 2:0, for the calibration |
+| `808`-`80b` | start address of thread 0 to 3 |
+| `80c`-`80f` | a word for thread 0 to 3 |
+| `810`-`817` | pin 0 to 7: bits 1:0 mode (0 input, 1 push-pull, 2 open drain, 3 push-pull while the neighbour pin is high), 18:8 skew, signed, in 1/256 clock |
+| `818` | time of the first late action |
+| `81c` | the clock counter |
+
+In the memories the address counts up with every word; at a register it stays.
 
 ## How to test
 
-Run the cocotb test with `make` in the `test` folder.
+1. Hold `rst_n` low for a few clocks, with a 60 MHz clock. Any clock works; programs are assembled for the one in use.
+2. Read address `800`. It returns `564e5231`.
+3. Calibrate. `Host.calibrate` in `tools/vernier/host.py` does it, and needs nothing connected.
+4. Assemble and load a program, for example `python -m vernier.asm programs/uart_tx.s` in `tools`, set the pin
+   modes, start the thread, and send it words. `uart_tx` sends each as a character at 115200 baud on `uio[0]`.
+
+`programs/` holds a program per protocol, with its pins and host words described in the first lines.
 
 ## External hardware
 
-None.
+A host with SPI: the RP2350 of the demo board is enough. Then whatever speaks the protocol of interest, with its
+usual pull-ups, line driver or level shifter. The pins are 3.3 V.

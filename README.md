@@ -1,58 +1,85 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Reprogrammable protocol emulator ASIC
+# Vernier
 
-An entry in progress for the Jane Street
-[protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/):
-an open-source chip that runs hardware protocols from firmware, so that new protocols can be added
-after fabrication. It targets IHP's 130 nm CMOS5L process through Tiny Tapeout.
+A chip that speaks hardware protocols from firmware, and can place and time every edge **between** its clock
+cycles. An entry for the Jane Street
+[protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/), for IHP's
+130 nm CMOS5L process through Tiny Tapeout, 8x4 tiles.
 
-Status: scaffold only. The top module still contains the Tiny Tapeout template's placeholder logic.
+## Why time is a number here
 
-## Constraints
+On most programmable I/O engines an edge happens when an instruction runs. A Vernier program says *when* an edge has to
+happen, in steps of 1/256 clock, and hardware puts it there:
 
-| Item | Value |
-| --- | --- |
-| Deadline | 18 January 2027, 23:59 AoE (19 January 2027, 12:59 in Amsterdam) |
-| Area | 8x4 tiles, a die of 1724.16 x 710.64 um (1.225 mm2), roughly 1K logic cells per tile |
-| Pins | 8 inputs, 8 outputs, 8 bidirectional, plus clock and reset |
-| Clock | No target. 60 MHz from the demo board is confirmed to work |
-| Output rate | About 66 MHz maximum, estimated by Tiny Tapeout and not yet measured |
-| Supply | 1.2 V only, no analog pads |
-| Protocols | UART, SPI and I2C first. Low-speed USB and 10 Mbit Ethernet are stretch goals |
-
-## Submission checklist
-
-- [ ] RTL and tests
-- [ ] Passing GDS and precheck from the Tiny Tapeout flow, run on the final commit
-- [ ] Architecture and instruction set documentation
-- [ ] Assembler or toolchain, with example programs for each supported protocol
-- [ ] Write-up of the verification approach
-- [ ] Repository made public
-- [ ] Link sent through the final submission form on the competition page
-
-## Local checks
-
-Needs `uv`, Yosys, Verilator and Icarus Verilog 13
-([Tiny Tapeout's build](https://github.com/TinyTapeout/iverilog/releases/tag/v13.0); version 12 leaves
-the CMOS5L flip-flops unknown). Set `IVERILOG13` if it is not in `~/.local/opt/iverilog-13/bin`.
-
-```sh
-make setup       # once: support tools, Python environment, CMOS5L cells
-make -j4 check   # lint, RTL tests, synthesis with area, tests on the mapped netlist
-make docs        # the datasheet check, fails until the pinout is filled in
+```
+        pin  1, 0        ; low now, at T
+        adv  50us
+        pin  1, 1        ; high at T + 50 us, wherever that falls between two clock edges
 ```
 
-The layout is built by the `gds` workflow, started with `gh workflow run gds` or by pushing a `gds-*`
-tag.
+- Any bit rate works at any clock, without rounding errors that add up.
+- The numbers in a program are the numbers in the protocol's standard. There are no delay loops to count.
+- Four threads run side by side and cannot disturb each other's timing.
+- An action that comes too late raises a flag. It is never late in silence.
+- **The chip can measure what it talks to.** A register shifts all edges of a pin while the program runs unchanged. Move the
+  data towards the clock until the other device misreads, and you have its real setup and hold time.
 
-## Repository
+This is that measurement, made with this design on an FPGA. The device is the audio codec of the board, and the
+program is the ordinary SPI controller:
 
-- `src/`: RTL and the LibreLane configuration
-- `scripts/`: setup and synthesis, used by the `Makefile`
-- `test/`: cocotb testbench, see [test/README.md](test/README.md)
-- `docs/info.md`: Tiny Tapeout datasheet page
-- `info.yaml`: tile size, top module, source list and pinout
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/codec_spi_dark.svg">
+  <img src="docs/img/codec_spi_light.svg" alt="Map of right and wrong transfers over SPI clock rate and data timing. Transfers fail only in a band about 3 ns wide around the clock edge, at every rate from 5 to 10 MHz.">
+</picture>
+
+The clock period of the design in this test was 25 ns, more than the whole width of the figure.
+
+## What it speaks
+
+33 programs, the longest of them 106 instructions: UART, MIDI, SPI and I2C (as controller and as target),
+1-Wire, CAN, LIN, FlexRay, USB low speed, USB Power Delivery, Ethernet 10BASE-T, MDIO, JTAG, SWD, SD card, Modbus,
+DMX512, DALI, HDMI CEC, I2S, S/PDIF, WS2812, PS/2, infrared remotes, Wiegand, EM4100, Qi, a humidity sensor and a game
+controller. [docs/protocols.md](docs/protocols.md) lists them with the independent judge of each.
+
+## Status
+
+| | |
+|---|---|
+| RTL | complete, 684,000 um2 of cells, 56 % of the die, two SRAM macros |
+| Clock | 60 MHz |
+| Tests | 72 on the reference model, 32 on the chip, random programs against the model, proofs. [docs/verification.md](docs/verification.md) |
+| FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C and SPI. [fpga/README.md](fpga/README.md) |
+| Layout | in progress |
+
+## Try it
+
+Needs [`uv`](https://docs.astral.sh/uv/), Yosys, Verilator and Icarus Verilog 13
+([Tiny Tapeout's build](https://github.com/TinyTapeout/iverilog/releases/tag/v13.0); version 12 leaves
+the CMOS5L flip-flops unknown). sigrok-cli adds the independent decoders. Set `IVERILOG13` if it is not in `~/.local/opt/iverilog-13/bin`.
+
+```sh
+make setup       # once: support tools, Python environment, cell library
+make model       # every protocol program on the reference model, half a minute
+make -j4 check   # everything
+```
+
+To write a program, start from one in [`programs/`](programs) and [the instruction set](docs/isa.md). On hardware,
+[`tools/vernier/host.py`](tools/vernier/host.py) calibrates the chip, loads a program and exchanges words with it.
+
+## Where things are
+
+| | |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | how it works and why it is built this way, with its limits |
+| [docs/isa.md](docs/isa.md) | the instruction set. The assembler, the model and the RTL are written from it |
+| [docs/protocols.md](docs/protocols.md) | the programs |
+| [docs/verification.md](docs/verification.md) | what is tested, what is proved, and what is not |
+| [docs/info.md](docs/info.md) | datasheet page with the register map |
+| [`src/`](src) | RTL and layout configuration |
+| [`tools/vernier/`](tools/vernier) | assembler, reference model, host library |
+| [`programs/`](programs) | one file per protocol |
+| [`test/`](test), [`fpga/`](fpga) | tests, and the FPGA version |
 
 ## License
 

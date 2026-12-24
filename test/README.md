@@ -1,47 +1,17 @@
-# Sample testbench for a Tiny Tapeout project
+# Tests
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+[docs/verification.md](../docs/verification.md) says what is tested and why. This page says where it is.
 
-## Setting up
+| Folder or file | Contents | Run with |
+|---|---|---|
+| `test.py`, `chip.py`, `tb.v` | The whole chip through its pins, with cocotb and Icarus Verilog. This is what the Tiny Tapeout workflow runs | `make test`, `make test-gl` |
+| `protocols/` | The other side of each protocol: device models, sigrok's decoders, and the cases. Shared by the chip tests and the model tests | |
+| `model/` | Every protocol program on the reference model | `make model` |
+| `lockstep/` | Random programs on the RTL and the model | `make lockstep` |
+| `unit/` | The edge placer and the edge timer alone, and broken versions of them | `make unit` |
+| `formal/` | Proofs, and broken versions for which they fail | `make formal` |
+| `lint_cells.v`, `delay_cells.v` | Stand-ins for library cells, for lint and for simulation with delays | |
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+One chip test: `COCOTB_TEST_FILTER='test.i2c' make test`. Set `FST=` to run without a waveform file.
 
-## How to run
-
-To run the RTL simulation:
-
-```sh
-make -B
-```
-
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
-
-```sh
-make -B GATES=yes
-```
-
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+`GATES=yes` runs the same tests on `gate_level_netlist.v`, the netlist of a finished layout.
