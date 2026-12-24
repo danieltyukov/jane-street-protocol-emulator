@@ -12,13 +12,15 @@ one() { iverilog -g2012 -P "tb_$2.PS=$3" -P "tb_$2.$4" -o "$O/$1" src/vn_line.v 
 want=0
 for ps in 135 150 220 350; do for m in 1 2; do slot; want=$((want+1)); one "good.p$ps.$m" placer $ps MIN=$m src/vn_placer.v & done; done
 for ps in 220 350; do for d in 33 42 67; do slot; want=$((want+1)); one "good.d$ps.$d" placer $ps DUTY=$d src/vn_placer.v & done; done
+slot; want=$((want+1)); one good.short placer 150 DUTY=67 src/vn_placer.v &       # more steps needed than a line has
 for ps in 300 436 671; do for m in 0 1; do slot; want=$((want+1)); one "good.t$ps.$m" timer $ps PULSE=$m src/vn_timer.v & done; done
-# what is broken | block | the case that has to expose it | edit
+# what is broken | block | the case that has to expose it, with a step delay in front if it matters | edit
 i=0; rc=0
 while IFS='|' read -r name block param edit; do
   i=$((i+1)); sed "$edit" "src/vn_$block.v" > "$O/bad$i.v"; echo "$name" > "$O/bad$i.name"
   cmp -s "src/vn_$block.v" "$O/bad$i.v" && { echo "FAIL edit no longer applies: $name"; rc=1; }
   ps=220; [ "$block" = timer ] && ps=436
+  case "$param" in *" "*) ps=${param% *}; param=${param#* };; esac
   slot; one "bad$i.run" "$block" $ps "$param" "$O/bad$i.v" &
 done <<'LIST'
 falling edge taken to be in the middle|placer|DUTY=67|s/frac >= high/frac >= 8'd128/
@@ -27,6 +29,7 @@ half-clock start ignored|placer|MIN=2|s/half  <= h1;/half  <= 1'b0;/
 fraction scaled by two|placer|MIN=2|s/prod\[15:9\]/prod[14:8]/
 first line never set|placer|MIN=2|s/if (!taken) sel0 <= tap1;/sel0 <= sel0;/
 only one line used|placer|MIN=2|s/line  <= turn;/line  <= 1'b0;/
+too short a line starts over|placer|150 DUTY=67|s/near\[7:6\] != 2'd0 ? 6'd63 : near/near/
 too-close edges not reported|placer|MIN=1|s/close <= change \&\& taken;/close <= 1'b0;/
 line retuned under an edge|placer|MIN=1|s/if (!taken) sel\([01]\)/sel\1/
 time counted from the wrong end|timer|PULSE=0|s/: units\[7:0\];/: ~units[7:0];/

@@ -16,7 +16,7 @@ IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
 
 export PDK_ROOT PDK CMOS5L_PDK_ROOT
 
-.PHONY: setup check lint unit formal model lockstep test synth test-gl test-routed web docs clean
+.PHONY: setup check lint unit formal model lockstep test synth test-gl test-routed faults web docs clean
 
 setup:
 	./scripts/setup.sh
@@ -51,6 +51,10 @@ lockstep:
 	$(PY) test/lockstep/run.py --seeds $(SEEDS) --cycles 3000 --jobs 4
 	./test/lockstep/broken.sh
 
+# Every one-token fault that rules can make, against all tests: a day of processor time. FAULTS="--only 1-50" for some.
+faults:
+	$(PY) test/faults/faults.py run build/faults --chip $(FAULTS)
+
 # Each simulation gets its own copy of test/, so they can run at the same time.
 define simulate
 	rm -rf build/$(1) && mkdir -p build && cp -r test build/$(1)
@@ -74,18 +78,11 @@ $(SYNTH_NETLIST): $(SOURCES) info.yaml scripts/synth.sh
 test-gl: $(NETLIST)
 	$(call simulate,gl,$(NETLIST),$(IVERILOG13):,GATES=yes)
 
-# The chip with the cell and wire delays of a finished layout: ROUTED is the folder "final" of its LibreLane run.
-# CASES picks tests by name. Calibration and placement are the two that depend on the delays.
+# The chip tests with the cell and wire delays of a finished layout: ROUTED is the folder "final" of its LibreLane run.
+# Hours on a laptop. TESTS="uart_receive/error=0.03" picks some of them.
 CORNER ?= nom_typ_1p20V_25C
-CASES  ?= calibration|placement
 test-routed:
-	$(PY) test/routed/prepare.py $(ROUTED) $(CORNER) $(PDK_ROOT)/$(PDK)/libs.ref build/routed-$(CORNER)
-	rm -rf build/run-$(CORNER) && cp -r test build/run-$(CORNER) && cp build/routed-$(CORNER)/delays.sdf build/run-$(CORNER)/
-	cd build/run-$(CORNER) && PATH="$(IVERILOG13):$(CURDIR)/.venv/bin:$$PATH" COCOTB_TEST_FILTER="'$(CASES)'" $(MAKE) -f Makefile \
-	  PWD="$$PWD" SRC_DIR=$(CURDIR)/src GATES=yes ROUTED=$(CURDIR)/build/routed-$(CORNER) > run.log 2>&1 || { tail -40 run.log; exit 1; }
-	@! grep "SDF ERROR" build/run-$(CORNER)/run.log
-	@grep -E '\*\* TESTS=' build/run-$(CORNER)/run.log
-	cd build/run-$(CORNER) && $(PY) -m cocotb_tools.check_results results.xml
+	./test/routed/run.sh "$(ROUTED)" $(CORNER) build/routed-$(CORNER) $(or $(JOBS),5) $(TESTS)
 
 # Fails until the pinout in info.yaml is filled in, as the docs workflow does.
 docs:

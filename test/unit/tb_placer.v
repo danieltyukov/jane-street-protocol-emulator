@@ -2,7 +2,8 @@
 // Random edges into the placer. Each output edge must come at the requested time to within one delay step,
 // with no edge missing and none extra. MIN is the smallest spacing in clocks. From 2 up, no edge may be
 // reported as too close. With MIN = 1 the report must appear, every edge must still come out, and every
-// edge that was not reported must still be on time.
+// edge that was not reported must still be on time. Where a line is too short for its part of the clock, as it is for
+// fast delay steps and an uneven clock, the edge comes after the whole line and not at some other place.
 `timescale 1ns / 1ps
 module tb_placer;
   parameter integer PS = 220;
@@ -25,8 +26,9 @@ module tb_placer;
 
   real want [0:8191];
   reg     flagged [0:8191];
-  integer nw = 0, nr = 0, bad = 0, i, gap, seed, closes = 0, k = 0;
-  real err, lo = 1e9, hi = -1e9, first = 0;
+  integer nw = 0, nr = 0, bad = 0, i, gap, seed, closes = 0, k = 0, short = 0;
+  real err, lo = 1e9, hi = -1e9, first = 0, part;
+  localparam real LINE = 63 * PS / 1000.0;
   always @(y) if (rst_n && $realtime > 100) begin
     if (nr >= nw) begin bad = bad + 1; $display("extra edge at %0.3f", $realtime); end
     else begin
@@ -55,6 +57,8 @@ module tb_placer;
       repeat (gap - 1) @(posedge clk);
       #1 ev = 1; val = ~val; frac = $random(seed);
       want[nw] = tclk + TCK * frac / 256.0;
+      part = TCK * (frac >= HI ? frac - HI : frac) / 256.0;
+      if (part > LINE) begin want[nw] = want[nw] - (part - LINE); short = short + 1; end
       nw = nw + 1;
       @(posedge clk) #1 ev = 0;
     end
@@ -66,6 +70,7 @@ module tb_placer;
     if (hi - lo > 1.25 * PS / 1000.0 + TCK / 512.0) begin bad = bad + 1; $display("spread too large"); end
     $display("%s step %0d ps, clock high %0d %%, spacing from %0d: %0d edges, latency %0.2f ns, spread %0.0f ps, close %0d",
              bad ? "FAIL" : "PASS", PS, DUTY, MIN, nr, lo, (hi - lo) * 1000.0, closes);
+    if (short != 0) $display("  the line was too short for %0d of them", short);
     $finish;
   end
 endmodule

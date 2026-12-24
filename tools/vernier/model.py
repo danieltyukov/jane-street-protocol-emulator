@@ -21,7 +21,7 @@ DEPTH = 4        # entries in every other queue
 MUTE = 7         # clocks after `cfg timed` in which edges are ignored
 
 # Order of what happens in one clock. Everything before STEP is what the slot of this clock can see.
-PINS, TIMER, SAMPLE, PULL, TICK, STEP, LOAD = range(7)
+PINS, TIMER, SAMPLE, PULL, HOST, TICK, STEP, LOAD = range(8)
 
 
 def ceil_clock(t):
@@ -115,10 +115,30 @@ class World:
             for clock_ in replay.get("taken", ()):
                 self.at(clock_ * UNITS, lambda: self.taken.append(self.to_host.popleft() if self.to_host else None), phase=TIMER)
         for tid, pc in program.entry.items():
-            t = self.threads[tid]
-            t.pc, t.running = pc, True
-            fetch = start + 1 + (tid - start) % 4             # the first fetch slot after the pulse
-            self.at((fetch + 3) * UNITS, self._step, t, phase=STEP)
+            self._start(self.threads[tid], pc, start)
+
+    # -- the host starts and stops threads
+    def start(self, tid, pc, clock):
+        """The host's start pulse is active in this clock. The thread keeps its registers, its settings and T, and
+        everything it had queued or half done is gone."""
+        self.at((clock + 1) * UNITS, self._start, self.threads[tid], pc, clock, phase=HOST)
+
+    def stop(self, tid, clock):
+        """The host's stop pulse is active in this clock. What the thread has queued still happens."""
+        self.at((clock + 1) * UNITS, lambda: setattr(self.threads[tid], "running", False), phase=HOST)
+
+    def _start(self, t, pc, clock):
+        self._heap = [e for e in self._heap if not (e[3] in (self._step, self._pull) and e[4][0] is t)]
+        heapq.heapify(self._heap)
+        t.pc, t.running, t.past, t.event, t.waits, t.slots = pc, True, True, False, None, 1
+        t.flags.discard("fault")
+        t.n, t.run, t.last, t.level = 0, 0, 1, 1
+        t.actions.clear()
+        t.edges.clear()
+        t.second, t.todo, t.plan = False, 0, t.plan + 1
+        t.rx_run, t.rx_last, t.rx_line = 0, 1, 1
+        fetch = clock + 1 + (t.id - clock) % 4                # the first fetch slot after the pulse
+        self.at((fetch + 3) * UNITS, self._step, t, phase=STEP)
 
     def _post(self, tid, word):
         """The chip has one mailbox: a new word replaces one that nobody took."""

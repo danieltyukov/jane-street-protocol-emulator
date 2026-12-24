@@ -15,6 +15,10 @@ module tb ();
     #1;
   end
 
+`ifdef ROUTED
+  initial $sdf_annotate("delays.sdf", user_project);
+`endif
+
   // Wire up the inputs and outputs:
   reg clk;
   reg rst_n;

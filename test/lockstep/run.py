@@ -34,6 +34,8 @@ def thread_source(rng, tid, length, shared):
         pins[0] = shared                     # all threads on one pin, so that they often want it in the same clock
     if rng.random() < 0.3:
         pins.append(rng.randrange(8))
+    if rng.random() < 0.5:
+        pins[:2] = pins[1::-1]               # data and clock on either half of the pins
     mask = sum({1 << p for p in pins})
     reg = lambda: f"r{rng.randrange(6)}"
     L = [f".thread {tid}", f"li r7, {rng.randrange(20, 400)}clk"]
@@ -65,6 +67,12 @@ def thread_source(rng, tid, length, shared):
         yield f"cfg crc, {rng.choice(['r0', '0'])}"
         yield f"cfg feed, {rng.randrange(3)}"
         yield f"sync {rng.randrange(20, 80)}clk"
+    def hasty():
+        """Now and then a setting right behind a transfer, which has to wait until the bits are out or in."""
+        return [rng.choice([x for x in setup() if x.startswith("cfg")])] if rng.random() < 0.3 else []
+
+    if rng.random() < 0.3:                   # with what a run before left behind, if the thread is started again
+        L += ["sync 60clk", f"{rng.choice(['send', 'both'])} {reg()}, {rng.randrange(1, 20)}"]
     L += list(setup())
     while len(L) < length:
         k = rng.random()
@@ -86,8 +94,10 @@ def thread_source(rng, tid, length, shared):
             L.append(rng.choice([f"sync {rng.randrange(4, 60)}clk", f"wait {rng.randrange(-4000, 500)}", f"now {reg()}", f"gett {reg()}"]))
         elif k < 0.70:
             L.append(f"{rng.choice(['send', 'both', 'sendm', 'bothm'])} {reg()}, {rng.randrange(1, 33)}")
+            L += hasty()
         elif k < 0.76:
             L.append(f"{rng.choice(['recv', 'recvm'])} {rng.randrange(1, 33)}")
+            L += hasty()
         elif k < 0.82:
             L.append(f"get {reg()}")
         elif k < 0.90:
@@ -100,6 +110,8 @@ def thread_source(rng, tid, length, shared):
             L.append(f"signal {rng.randrange(16)}")
             if rng.random() < 0.5:
                 L += [f"signal {1 << tid}", "await"]
+            if rng.random() < 0.3:
+                L.append("await")            # until another thread signals, which may be never
         elif k < 0.96:
             L += list(setup())
         elif k < 0.97:
@@ -135,6 +147,9 @@ def compare(seed, cycles, exe, keep, detailed=None):
     shared = rng.choice([None, None, None, rng.randrange(8)])
     src = "\n".join("\n".join(thread_source(rng, t, rng.randrange(30, 90), shared)) for t in range(4) if who >> t & 1)
     prog = assemble(src)
+    for name, at in prog.symbols.items():
+        if name.startswith("sub") and rng.random() < 0.3:     # end with an operation code that does not exist
+            prog.words[at - 1] = rng.randrange(max(isa.OPNAME) + 1, 32) << 27
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(keep or tmp)
         d.mkdir(exist_ok=True)
@@ -147,10 +162,16 @@ def compare(seed, cycles, exe, keep, detailed=None):
         apart = random.Random(f"skew {seed}")                     # every other program runs with skewed pins
         skew = [apart.randrange(-1024, 1024) if seed % 2 else 0 for _ in range(8)]
         entry = sum(pc << 9 * t for t, pc in prog.entry.items())
+        again = random.Random(f"restart {seed}")                  # and two of three have threads stopped and started
+        t_stop, stops, t_start, starts = 0, 0, 0, 0
+        if seed % 3:
+            t_stop, t_start = again.randrange(200, cycles * 2 // 3), again.randrange(200, cycles * 2 // 3)
+            stops, starts = again.randrange(16), again.randrange(1, 16) & who
         for sim, name in ((exe, "trace"), (detailed, "trace_detailed")):
             if sim:
                 r = subprocess.run(["vvp", "-n", sim, f"+prog={d}/prog.hex", f"+data={d}/data.hex", f"+stim={d}/stim.txt",
                                     f"+trace={d}/{name}.txt", f"+cycles={cycles}", f"+entry={entry:x}", f"+who={who:x}",
+                                    f"+t_stop={t_stop}", f"+stops={stops:x}", f"+t_start={t_start}", f"+starts={starts:x}",
                                     f"+pins={sum(((s & 0x7FF) << 2 | 1) << 13 * p for p, s in enumerate(skew)):x}"],
                                    capture_output=True, text=True, timeout=300)
                 if r.returncode:
@@ -163,6 +184,11 @@ def compare(seed, cycles, exe, keep, detailed=None):
     mail = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "W"]
     out = [(int(x[1]) + 1, int(x[2]), int(x[3], 16)) for x in lines if x[0] == "O"]
     w = World(prog, replay=dict(edges=edges, pins=pins, mail=mail, taken=[c for c, _, _ in out]), start=20)
+    for t in range(4):
+        if stops >> t & 1:
+            w.stop(t, t_stop)
+        if starts >> t & 1:
+            w.start(t, prog.entry[t], t_start)
     w.dmem, w.skew = data, skew
     w.trace, w.now = [], 0
     end = cycles * 256
@@ -209,7 +235,7 @@ def compare(seed, cycles, exe, keep, detailed=None):
             return f"seed {seed}: flag {name} differs", {}
     seen = {}
     for x in theirs:
-        n = isa.OPNAME.get(prog.words[int(x[3])] >> 27)
+        n = isa.OPNAME.get(prog.words[int(x[3])] >> 27, "no instruction")
         seen[n] = seen.get(n, 0) + 1
     seen["words to the host"], seen["threads halted"] = len(w.taken), sum(not t.running for t in w.threads)
     seen["pin edges"] = sum(len(x) - 1 for x in w.wave)

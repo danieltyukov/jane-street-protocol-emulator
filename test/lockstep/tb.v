@@ -21,13 +21,16 @@ module tb;
   reg [35:0] entry;
   reg [3:0]  who;
   reg [103:0] pins;                                // per pin, from the lowest: skew (11 bits) and mode (2)
+  integer    t_stop, t_start;                      // clocks in which the host stops some threads and starts some again
+  reg [3:0]  stops, starts;
   function [31:0] units(input real t); units = $rtoi((t - zero) / TCK * 256.0 + 0.5); endfunction
 
   initial begin
     if (!$value$plusargs("prog=%s", prog) || !$value$plusargs("stim=%s", stim) || !$value$plusargs("trace=%s", trace)
         || !$value$plusargs("data=%s", data) || !$value$plusargs("cycles=%d", cycles)
         || !$value$plusargs("entry=%h", entry) || !$value$plusargs("who=%h", who)
-        || !$value$plusargs("pins=%h", pins)) $fatal(1, "missing argument");
+        || !$value$plusargs("pins=%h", pins) || !$value$plusargs("t_stop=%d", t_stop)
+        || !$value$plusargs("stops=%h", stops) || !$value$plusargs("t_start=%d", t_start) || !$value$plusargs("starts=%h", starts)) $fatal(1, "missing argument");
     $readmemh(prog, dut.u_imem.mem);
     $readmemh(data, dut.u_dmem.mem);
     f = $fopen(trace, "w");
@@ -37,7 +40,11 @@ module tb;
     #1 dut.u_entry.r = entry; dut.u_pin.r = pins;
     while (dut.now != 24'd20) @(posedge clk) #1;
     dut.start = who;                               // cleared by the design at the next clock
-    while (dut.now < cycles) @(posedge clk) #1;
+    while (dut.now < cycles) begin
+      @(posedge clk) #1;
+      if (dut.now == t_stop)  dut.stop  = stops;
+      if (dut.now == t_start) dut.start = starts;
+    end
     $fwrite(f, "F %h %h %h %h\n", dut.late, dut.lost, dut.fault, dut.running);
     for (i = 0; i < 256; i = i + 1) $fwrite(f, "M %0d %h\n", i, dut.u_dmem.mem[i]);
     $fclose(f);

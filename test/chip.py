@@ -4,11 +4,13 @@
 Programs, words and flags go through the chip's own SPI port. Protocol pins are resolved the way a board does it: a
 pull-up, whatever the chip drives and whatever the device drives, with low winning.
 """
+import os
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.simtime import get_sim_time
 from cocotb.triggers import First, ReadWrite, Timer
-from vernier.host import Host
+from vernier.host import CAL, Host
 
 PERIOD = 16666                       # ps
 WRITE_HALF, READ_HALF = 2.05, 4.2    # half a period of the host's clock, in chip clocks
@@ -17,6 +19,15 @@ WRITE_HALF, READ_HALF = 2.05, 4.2    # half a period of the host's clock, in chi
 class Chip:
     grid = 0.25e-9 + 2e-12           # one step of the output delay line, and the simulator's resolution
     latency = 12e-6                  # what a word costs the host
+    # Limits of the timing tests. Ideal lines: all alike, equal steps. The lines of a layout: neither.
+    #   spread: steps between the earliest and the latest edge of one direction, against the time asked for
+    #   match:  constant difference between directions, or between pins, in 1/256 clock
+    #   margin: error of a measured setup or hold time
+    spread, match, margin = (2.0, 9, 0.6e-9) if "CALIBRATE" in os.environ else (1.25, 1, 0.45e-9)
+    # Off the typical corner the values after reset do not fit. Then the first test calibrates and, as on a real
+    # board, the result is used from there on.
+    always = "CALIBRATE" in os.environ
+    known = None
 
     def __init__(self, dut, duty=0.5):
         self.dut, self.clock, self.tasks, self.high = dut, 60e6, [], round(duty * PERIOD)
@@ -37,7 +48,15 @@ class Chip:
         self.host = Host(self._frame)
         self.words, self.queue = self.host.received, [[] for _ in range(4)]
         await self.host.check()
-        self.calibration = await self.host.calibrate() if calibrate else None
+        self.calibration = None
+        if calibrate or self.always and not Chip.known:
+            self.calibration = c = await self.host.calibrate()
+            self.grid = PERIOD * 1e-12 / c["out_steps_per_clock"] + 2e-12
+            if self.always and self.high * 2 == PERIOD:
+                Chip.known = c, self.grid
+        elif self.always:
+            c, self.grid = Chip.known
+            await self.host.write(CAL, c["high"] << 18 | c["step_len"] << 8 | c["half_steps"])
         self.modes = modes or {}
         for p in range(8):
             await self.host.pin(p, (modes or {}).get(p, "pp"), (skew or {}).get(p, 0))

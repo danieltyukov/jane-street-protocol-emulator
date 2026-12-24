@@ -34,8 +34,11 @@ async def calibration(dut, duty):
 @cocotb.test()
 @cocotb.parametrize(duty=[0.5, 0.37, 0.62])
 async def placement(dut, duty):
-    """Two pins change at the same 100 moments, spread over the clock. Pin 0 has to be on time, and pin 1 has to be off by
-    the skew it was given, both to one step of the delay line and the rounding of the calibration."""
+    """Two pins change at the same 100 moments, spread over the clock. Edges of one direction have to be on time to one step of
+    the delay line and the rounding of the calibration, and a skew has to move a pin by exactly that much.
+
+    A pin uses its two delay lines in turn, so all its rising edges take one line and all its falling edges the other. With
+    the wires of a real layout that leaves a constant difference between the directions, and one between pins."""
     w = await Chip(dut, duty).open(assemble("""
 again:  pop  r0
         li   r1, 100
@@ -47,17 +50,23 @@ next:   pin  3, r2
         sub  r1, r1, 1
         bne  r1, 0, next
         beq  r0, r0, again"""), calibrate=True)
+    fixed = None
     for skew in (0, 37, 400, -300):
         await w.host.pin(1, "pp", skew)
         w.wave = [[(w.now, 1)] for _ in range(8)]
         w.send([0])
         await w.play(100e-6, until=lambda: min(len(w.wave[p]) for p in (0, 1)) == 101)
-        off = [[t - i * (40 * 256 + 7) for i, (t, _) in enumerate(w.wave[p][1:])] for p in (0, 1)]
-        spread = [max(o) - min(o) for o in off]
-        apart = sum(off[1]) / 100 - sum(off[0]) / 100
-        dut._log.info("high %.2f, skew %d: spread %.2f and %.2f, apart %.2f (1/256 clock)", duty, skew, *spread, apart)
-        assert max(spread) < 1.25 * 256 / w.calibration["out_steps_per_clock"] + 1
-        assert abs(apart - skew) < 1
+        off = {(p, v): [t - i * (40 * 256 + 7) for i, (t, x) in enumerate(w.wave[p][1:]) if x == v] for p in (0, 1) for v in (0, 1)}
+        spread = max(max(o) - min(o) for o in off.values())
+        mean = {k: sum(o) / len(o) for k, o in off.items()}
+        rise_fall = [mean[p, 1] - mean[p, 0] for p in (0, 1)]
+        apart = (mean[1, 0] + mean[1, 1] - mean[0, 0] - mean[0, 1]) / 2
+        fixed = apart if fixed is None else fixed
+        dut._log.info("high %.2f, skew %d: spread %.2f, rise after fall %.2f and %.2f, apart %.2f (1/256 clock)",
+                      duty, skew, spread, *rise_fall, apart)
+        assert spread < w.spread * 256 / w.calibration["out_steps_per_clock"] + 1
+        assert abs(apart - fixed - skew) < 1
+        assert max(abs(x) for x in (fixed, *rise_fall)) < w.match
         assert not await w.flags()
 
 
@@ -85,7 +94,7 @@ async def margins(dut, limits):
     """The chip measures a device whose setup and hold times are known, and has to find them."""
     found = await buses.margins(Chip(dut), *limits)
     dut._log.info("setup and hold in ns: %s, measured %s", *([round(x * 1e9, 2) for x in y] for y in (limits, found)))
-    assert all(abs(a - b) < 0.45e-9 for a, b in zip(limits, found))
+    assert all(abs(a - b) < Chip.margin for a, b in zip(limits, found))
 
 
 @cocotb.test()
@@ -115,7 +124,9 @@ async def sigrok(dut, case):
 
 @cocotb.test()
 async def ethernet(dut):
-    await decoded.ethernet(Chip(dut))
+    chip = Chip(dut)
+    chip.always = True          # after a calibration, which times edges on the pin that sends here and has to stop doing so
+    await decoded.ethernet(chip)
 
 
 @cocotb.test()

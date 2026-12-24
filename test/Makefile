@@ -40,6 +40,15 @@ VERILOG_SOURCES += $(foreach m,512x32_c2_bm_bist 256x32_c2_bm_bist core_behavior
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
 
+# With the delays of a finished layout: ROUTED is the folder that test/routed/prepare.py wrote.
+ifdef ROUTED
+SIM_BUILD				= sim_build/routed
+COMPILE_ARGS    += -DROUTED -gspecify -Ttyp
+VERILOG_SOURCES = $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v
+VERILOG_SOURCES += $(foreach m,512x32 256x32,$(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_sram/verilog/RM_IHPSG13_1P_$(m)_c2_bm_bist.v)
+VERILOG_SOURCES += $(foreach f,cells memory netlist,$(ROUTED)/$(f).v)
+endif
+
 endif
 
 # Allow sharing configuration between design and testbench via `include`:

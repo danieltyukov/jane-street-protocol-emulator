@@ -158,7 +158,8 @@ next:   sync 100clk
         xor  r2, r2, 1 << PIN
         add  r1, r1, 2
         blt  r1, 256, next
-lost:   halt
+lost:   cfg  timed, 0            ; or the edges of what runs next fill a queue that nobody reads
+        halt
 """
 
 
