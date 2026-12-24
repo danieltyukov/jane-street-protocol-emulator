@@ -3,7 +3,6 @@
 import random
 
 
-
 def level_at(wave, t):
     v = wave[0][1]
     for when, level in wave:
@@ -545,3 +544,169 @@ class GameConsole:
             for i in range(8):
                 world.drive(clock, 0, at(start + 18e-6 + i * 12e-6))
                 world.drive(clock, 1, at(start + 24e-6 + i * 12e-6))
+
+
+def usb_crc(data, width, poly):
+    """USB checksums go out most significant bit first and inverted. Returned with the first bit to send in bit 0."""
+    crc = (1 << width) - 1
+    for i in range(8 * len(data) if isinstance(data, bytes) else data[1]):
+        bit = (data[i // 8] >> i % 8 if isinstance(data, bytes) else data[0] >> i) & 1
+        crc = crc << 1 & (1 << width) - 1 ^ (poly if crc >> width - 1 ^ bit else 0)
+    return sum((~crc >> width - 1 - i & 1) << i for i in range(width))
+
+
+class UsbHost:
+    """A computer's low-speed USB port. It works through a list of transfers, ("reset",), ("alive",), ("control", request)
+    and ("interrupt", endpoint, length), reacts to the device's packets alone, and checks how fast they come.
+    results holds one entry for each transfer: the bytes, "stall", or None."""
+    TOKEN = dict(setup=0x2D, give=0x69, out=0xE1)
+
+    def __init__(self, world, transfers, rate=1.5e6, dp=0, dm=2, gap=3, start=20e-6):
+        self.w, self.todo, self.dp, self.dm, self.gap = world, list(transfers), dp, dm, gap
+        self.bit, self.theirs = world.units(1 / rate), world.units(1 / 1.5e6)      # our bits, and the device's
+        self.address, self.results, self.naks, self.turnaround = 0, [], 0, []
+        self.lines, self.busy, self.names = [], 0, {1: 0xC3}
+        world.watch(self.edge)
+        self._next(world.now + world.units(start))
+
+    @property
+    def done(self):
+        return not self.todo and self.stage is None
+
+    def more(self, *transfers):
+        self.todo += transfers
+        self._next(self.w.now + self.w.units(2e-6))
+
+    # -- what we send
+    def _drive(self, t, state):
+        for pin, level in ((self.dp, state in ("K", "1")), (self.dm, state in ("J", "1"))):
+            self.w.drive(pin, None if state is None else int(level), t)
+
+    def _packet(self, t, *parts):
+        """parts: (value, bits). Returns when the packet is over."""
+        level, ones, last = "J", 0, None
+        for value, bits in ((0x80, 8), *parts):
+            for i in range(bits):
+                for bit in (value >> i & 1, *((0,) if ones == 5 and value >> i & 1 else ())):
+                    level, ones = (level, ones + 1) if bit else ("K" if level == "J" else "J", 0)
+                    if level != last:
+                        self._drive(t, level)
+                        last = level
+                    t += self.bit
+        self._drive(t, "0")
+        self._drive(t + 2 * self.bit, "J")
+        self._drive(t + 3 * self.bit, None)
+        self.busy = t + 3 * self.bit
+        return t + 2 * self.bit
+
+    def _token(self, t, name, endpoint=0):
+        what = (self.address | endpoint << 7, 11)
+        self.asked = name, endpoint
+        return self._packet(t, (self.TOKEN[name], 8), what, (usb_crc(what, 5, 5), 5))
+
+    def _data(self, t, name, data):
+        return self._packet(t, (name, 8), *((b, 8) for b in data), (usb_crc(data, 16, 0x8005), 16))
+
+    # -- what comes back
+    def edge(self, w, t, pin, level):
+        if pin not in (self.dp, self.dm) or t < self.busy + self.theirs / 2 or self.stage is None:
+            return
+        state = {(0, 1): "J", (1, 0): "K", (0, 0): "0", (1, 1): "1"}[w.level(self.dp), w.level(self.dm)]
+        if self.lines and t - self.lines[-1][0] < self.theirs / 4:              # the two lines do not move together
+            self.lines[-1] = (self.lines[-1][0], state)
+        else:
+            self.lines.append((t, state))
+        if len(self.lines) > 2 and state == "J" and self.lines[-2][1] == "0":
+            lines, self.lines = self.lines, []
+            assert abs((t - lines[-2][0]) / self.theirs - 2) < 0.1, "end of packet"
+            self._answer(t, self._decode(lines))
+
+    def _decode(self, lines):
+        bits, ones = [], 0
+        while lines[0][1] != "K":
+            lines.pop(0)
+        wait = (lines[0][0] - self.free) / self.theirs
+        self.turnaround.append(wait)
+        assert 2 <= wait <= 6.5, f"the device answered after {wait:.1f} bits"
+        for (t0, _), (t1, _) in zip(lines[:-1], lines[1:-1]):
+            n = (t1 - t0) / self.theirs
+            assert abs(n - round(n)) < 0.05, f"an edge is {n - round(n):.3f} bits off"
+            for bit in [0] + [1] * (round(n) - 1):
+                if ones == 6:
+                    assert not bit, "stuff bit"
+                else:
+                    bits.append(bit)
+                ones = ones + 1 if bit else 0
+        data = bytes(sum(b << i for i, b in enumerate(bits[k:k + 8])) for k in range(0, len(bits), 8))
+        assert len(bits) % 8 == 0 and data[0] == 0x80 and data[1] & 15 == ~data[1] >> 4 & 15, data.hex()
+        if data[1] & 3 == 3:
+            assert int.from_bytes(data[-2:], "little") == usb_crc(data[2:-2], 16, 0x8005), "checksum"
+            return data[1], data[2:-2]
+        assert len(data) == 2
+        return data[1], b""
+
+    # -- transfers
+    def _finish(self, t, result):
+        self.results.append(result)
+        self._next(t)
+
+    def _next(self, t):
+        t += self.gap * self.bit
+        self.stage, self.got, self.toggle = None, b"", 0x4B
+        if not self.todo:
+            return
+        kind, *what = self.todo.pop(0)
+        if kind in ("reset", "alive"):
+            low = self.w.units(12e-6) if kind == "reset" else 2 * self.bit
+            self.address = 0 if kind == "reset" else self.address
+            self._drive(t, "0")
+            self._drive(t + low, "J")
+            self._drive(t + low + self.bit, None)
+            self.busy = t + low + self.bit
+            self._finish(t + low + self.bit, None)
+        elif kind == "control":
+            self.request, self.stage = what[0], "setup"
+            self.free = self._data(self._token(t, "setup") + self.gap * self.bit, 0xC3, self.request)
+        else:
+            self.endpoint, self.length = what
+            self.stage = "interrupt"
+            self.free = self._token(t, "give", self.endpoint)
+
+    def _answer(self, t, packet):
+        name, data = packet
+        t += self.gap * self.bit
+        if name == 0x5A and self.stage in ("data", "status", "interrupt"):   # not yet: ask again
+            self.naks += 1
+            if self.stage == "interrupt" and self.length is None:
+                return self._finish(t, "nak")
+            self.free = self._token(t, *self.asked)
+        elif name == 0x1E:
+            self._finish(t, "stall")
+        elif self.stage == "setup":
+            assert name == 0xD2
+            self.stage = "data" if self.request[0] & 0x80 else "status"
+            self.free = self._token(t, "give")
+        elif self.stage == "data":
+            assert name == self.toggle and len(data) <= 8, "packet name"
+            self.toggle, self.got = self.toggle ^ 0x88, self.got + data
+            t = self._packet(t, (0xD2, 8)) + self.gap * self.bit
+            if len(data) == 8 and len(self.got) < int.from_bytes(self.request[6:], "little"):
+                self.free = self._token(t, "give")
+            else:
+                self.stage = "ended"
+                self.free = self._data(self._token(t, "out") + self.gap * self.bit, 0x4B, b"")
+        elif self.stage == "ended":
+            assert name == 0xD2
+            self._finish(t, self.got)
+        elif self.stage == "status":
+            assert name == 0x4B and not data
+            t = self._packet(t, (0xD2, 8))
+            if self.request[:2] == b"\x00\x05":
+                self.address = self.request[2]
+            elif self.request[:2] == b"\x00\x09":
+                self.names = {1: 0xC3}
+            self._finish(t, b"")
+        else:
+            assert name == self.names[self.endpoint] and len(data) <= 8, "packet name"
+            self.names[self.endpoint] ^= 0x88
+            self._finish(self._packet(t, (0xD2, 8)), data)

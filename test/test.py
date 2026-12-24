@@ -125,3 +125,9 @@ async def i2c_memory(dut):
 @cocotb.test()
 async def spi_flash(dut):
     await targets.spi_flash(Chip(dut))
+
+
+@cocotb.test()
+async def usb_mouse(dut):
+    """A computer finds the mouse, gives it an address, reads what it is and asks for movements."""
+    await targets.usb_mouse(Chip(dut))

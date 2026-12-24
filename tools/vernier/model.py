@@ -69,7 +69,7 @@ class World:
         program can first use them, or notice that the host took a word.
         start: the clock in which the host's start pulse is active."""
         self.imem = list(program.words) + [0] * (isa.IMEM_WORDS - len(program.words))
-        self.dmem = [0] * isa.DMEM_WORDS
+        self.dmem = [program.data.get(i, 0) for i in range(isa.DMEM_WORDS)]
         self.clock = clock or program.clock
         self.now, self._heap, self._seq = 0, [], 0
         self.threads = [Thread(i) for i in range(4)]
@@ -157,6 +157,11 @@ class World:
     def drive(self, pin, value, time=None):
         """An outside device drives a pin (0, 1) or lets go of it (None)."""
         self.at(self.now if time is None else time, self._drive, pin, value)
+
+    def set_pull(self, pin, level):
+        """Where the pin goes when nobody drives it."""
+        self.pull[pin] = level
+        self._settle(pin)
 
     def _drive(self, pin, value):
         self.ext[pin] = value

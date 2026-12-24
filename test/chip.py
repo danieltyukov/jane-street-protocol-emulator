@@ -21,7 +21,7 @@ class Chip:
     def __init__(self, dut, duty=0.5):
         self.dut, self.clock, self.tasks, self.high = dut, 60e6, [], round(duty * PERIOD)
 
-    async def open(self, prog, modes=None, skew=None, calibrate=False):
+    async def open(self, prog, modes=None, skew=None, calibrate=False, low=()):
         dut = self.dut
         for t in self.tasks:
             t.cancel()
@@ -31,6 +31,7 @@ class Chip:
         dut.rst_n.value = 1
         await self._clocks(10)
         self.out, self.ext, self.watchers = [None] * 8, [None] * 8, []
+        self.pull = [int(p not in low) for p in range(8)]
         self.wave = [[(self.now, 1)] for _ in range(8)]
         self.tasks.append(cocotb.start_soon(self._pads()))
         self.host = Host(self._frame)
@@ -85,7 +86,7 @@ class Chip:
 
     def _settle(self, pin):
         driven = [x for x in (self.out[pin], self.ext[pin]) if x is not None]
-        new = min(driven) if driven else 1
+        new = min(driven) if driven else self.pull[pin]
         if new == self.wave[pin][-1][1]:
             return
         now = self.now

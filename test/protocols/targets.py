@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The chip as the device: something else gives the clock and asks."""
 from protocols.bench import program
-from protocols.devices import I2cController, SpiController
+from protocols.devices import I2cController, SpiController, UsbHost
 
 
 async def i2c_memory(bench, rate=400000):
@@ -33,5 +33,38 @@ async def spi_flash(bench, rate=400000):
     got = c.answers()
     assert got[0][1:] == [0xEF, 0x40, 0x16] and got[1][1:] == [0] and got[2][4:] == [3, 4, 5, 6] and got[4][4:] == [0]
     assert got[3] == [0xFF, 0xFF], "the output must stay off for a command it does not know"
+    assert not await w.flags()
+    return w
+
+
+def request(kind, code, value=0, index=0, length=0):
+    return ("control", bytes([kind, code]) + b"".join(x.to_bytes(2, "little") for x in (value, index, length)))
+
+
+async def usb_mouse(bench, rate=1.5e6):
+    """A computer finds the mouse, gives it an address, reads what it is and asks for movements."""
+    w = await bench.open(program("usb_mouse"), modes={0: "tri", 2: "tri"}, low=[0])
+    descriptor = lambda number, length, kind=0x80: request(kind, 6, number, 0x409 if number >> 8 == 3 else 0, length)
+    host = UsbHost(w, [
+        ("reset",), ("alive",), descriptor(0x100, 64), ("reset",), request(0, 5, 42), ("alive",), descriptor(0x100, 18),
+        descriptor(0x200, 9), descriptor(0x200, 255), descriptor(0x300, 255), descriptor(0x301, 255), request(0, 9, 1),
+        request(0x21, 10), descriptor(0x2200, 50, 0x81), descriptor(0x600, 10), request(0x80, 0, 0, 0, 2),
+        ("alive",), ("interrupt", 1, None)], rate)
+    await w.play(6e-3, until=lambda: host.done)
+    assert host.done, (host.stage, len(host.results))
+    answers = [r for r in host.results if r is not None]
+    first, address, device, short, config, languages, name, _, _, usage, unknown, status, idle = answers
+    assert first == device and len(device) == 18 and device[:2] == b"\x12\x01" and address == b""
+    assert len(config) == 34 == int.from_bytes(config[2:4], "little") and short == config[:9]
+    assert languages == b"\x04\x03\x09\x04" and name[2:].decode("utf-16le") == "Vernier" and name[0] == len(name)
+    assert usage[:2] == b"\x05\x01" and usage[-1] == 0xC0 and len(usage) == 50 == config[25]
+    assert (unknown, status, idle) == ("stall", b"\0\0", "nak")
+    for buttons, x, y in ((1, 5, -3), (0, -120, 100), (4, 0, 1)):
+        report = bytes([buttons, x & 255, y & 255])
+        w.send([int.from_bytes(report, "little")], thread=2)
+        await w.play(10e-6 + 4 * w.latency)
+        host.more(("alive",), ("interrupt", 1, 8), ("interrupt", 1, None))
+        await w.play(200e-6, until=lambda: host.done)
+        assert host.results[-2:] == [report, "nak"]
     assert not await w.flags()
     return w

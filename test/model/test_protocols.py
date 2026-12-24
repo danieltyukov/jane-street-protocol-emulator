@@ -108,3 +108,16 @@ def test_spi_flash_sigrok(tmp_path):
                  "spi:clk=clk:mosi=mosi:miso=miso:cs=cs,spiflash", "spiflash=commands", tmp_path)
     assert got[1:] == ["Command: Read status register (RDSR)", "Read data (addr 0x000003, 4 bytes): 03 04 05 06",
                        "Read data (addr 0x000000, 1 bytes): 00"]
+
+
+@pytest.mark.parametrize("rate", [1.4775e6, 1.5e6, 1.5225e6])         # the 1.5 % a low-speed device has to take
+def test_usb_mouse(rate):
+    run(targets.usb_mouse, rate)
+
+
+@needs_sigrok
+def test_usb_mouse_sigrok(tmp_path):
+    got = sigrok(run(targets.usb_mouse), dict(dp=0, dm=2), "usb_signalling:dp=dp:dm=dm:signalling=low-speed,"
+                 "usb_packet:signalling=low-speed,usb_request", "usb_request", tmp_path)
+    assert len(got) == 15 and got[10].endswith("[ ] : STALL") and all(x.endswith(": ACK") for i, x in enumerate(got) if i != 10)
+    assert got[1] == "SETUP out: [ 00 05 2A 00 00 00 00 00 ][ ] : ACK" and got[-3] == "BULK in: [ 01 05 FD ] : ACK"

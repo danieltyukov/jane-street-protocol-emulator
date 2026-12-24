@@ -7,6 +7,9 @@
     label:  adv 8.68us    times take ns, us, ms or clk; baud(115200) is one bit period
     top(0x1021, 16)       a 16-bit value moved to the top of a word, as CRCs are kept
     liw r1, 10ms          any 32-bit constant, as li and lih
+    .data 0x20            what follows goes into data memory from this word on, until the next .thread
+    name:   .word 1, 2    labels there are word addresses
+    text:   .byte 'a', 0  four in a word, the first in the low bits. A label starts a new word
 
 Usage: python -m vernier.asm program.s [-o program.json]
 """
@@ -28,11 +31,12 @@ class AsmError(Exception):
 
 
 class Program:
-    def __init__(self, words, entry, symbols, clock):
+    def __init__(self, words, entry, symbols, clock, data=None):
         self.words, self.entry, self.symbols, self.clock = words, entry, symbols, clock
+        self.data = data or {}           # what data memory starts with: address -> word
 
     def as_dict(self):
-        return dict(clock=self.clock, entry=self.entry, words=self.words, symbols=self.symbols)
+        return dict(clock=self.clock, entry=self.entry, words=self.words, data=self.data, symbols=self.symbols)
 
 
 class Assembler:
@@ -51,6 +55,8 @@ class Assembler:
     def _eval(self, n):
         if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
             return n.value
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) == 1:
+            return ord(n.value)
         if isinstance(n, ast.Name):
             if n.id not in self.symbols:
                 raise AsmError(f"unknown name '{n.id}'")
@@ -180,14 +186,16 @@ class Assembler:
 
     # -- whole file
     def assemble(self, text):
-        code = []
+        code, stored, place = [], [], None       # place: the next byte in data memory, or None in a thread
         for no, line in enumerate(text.splitlines(), 1):
             line = re.split(r"[;#]", line)[0].strip()
             try:
                 while m := re.match(r"(\w+):\s*", line):
                     if m[1] in self.symbols:
                         raise AsmError(f"'{m[1]}' is defined twice")
-                    self.symbols[m[1]] = len(code)
+                    if place is not None:
+                        place = place + 3 & ~3
+                    self.symbols[m[1]] = len(code) if place is None else place >> 2
                     line = line[m.end():]
                 if not line:
                     continue
@@ -201,7 +209,15 @@ class Assembler:
                     key, _, expr = rest.strip().partition(" ")
                     self.symbols[key] = self.value(expr)
                 elif name == ".thread":
-                    self.entry[self.ranged(rest, 2)] = len(code)
+                    self.entry[self.ranged(rest, 2)], place = len(code), None
+                elif name == ".data":
+                    place = self.ranged(rest or "0", 8) * 4
+                elif name in (".word", ".byte") and place is not None:
+                    size = 4 if name == ".word" else 1
+                    place = place + size - 1 & -size
+                    for x in re.split(r",(?![^(]*\))", rest):
+                        stored.append((no, place, size, x))
+                        place += size
                 elif name.startswith("."):
                     raise AsmError(f"unknown directive '{name}'")
                 else:
@@ -222,7 +238,18 @@ class Assembler:
                 words.append(self.instruction(name, args))
             except AsmError as err:
                 raise AsmError(f"line {no}: {err}") from None
-        return Program(words, self.entry or {0: 0}, dict(self.symbols), self.clock)
+        data = {}
+        for no, place, size, text in stored:
+            try:
+                v = self.value(text)
+                if not -(1 << 8 * size - 1) <= v < 1 << 8 * size:
+                    raise AsmError(f"{text.strip()} = {v} does not fit")
+                if place >> 2 >= isa.DMEM_WORDS:
+                    raise AsmError(f"data memory has {isa.DMEM_WORDS} words")
+            except AsmError as err:
+                raise AsmError(f"line {no}: {err}") from None
+            data[place >> 2] = data.get(place >> 2, 0) | (v & (1 << 8 * size) - 1) << 8 * (place & 3)
+        return Program(words, self.entry or {0: 0}, dict(self.symbols), self.clock, data)
 
 
 def assemble(text, clock=60e6):

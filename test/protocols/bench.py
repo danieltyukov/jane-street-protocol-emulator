@@ -28,12 +28,15 @@ class ModelBench(World):
     grid = 0.0                       # how far an edge may be from where it was asked for, in seconds
     latency = 0.0                    # what a word costs the host, in seconds
 
-    def __init__(self, prog, modes=None, skew=None, calibrate=False):
+    def __init__(self, prog, modes=None, skew=None, calibrate=False, low=()):
+        """low: the pins that are pulled down instead of up."""
         super().__init__(prog)
         for pin, mode in (modes or {}).items():
             self.mode[pin] = mode
         for pin, s in (skew or {}).items():
             self.skew[pin] = s
+        for pin in low:
+            self.set_pull(pin, 0)
         self.words = [[] for _ in range(4)]
 
     @classmethod

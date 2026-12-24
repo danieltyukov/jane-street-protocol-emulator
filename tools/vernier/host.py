@@ -5,6 +5,8 @@ Everything goes through one coroutine, frame(bits, count), which sends `count` b
 first, and returns the bits that came back. It is a simulated SPI port in test/, JTAG on the FPGA, and a real SPI port
 on the demo board. Where frame() never waits, sync() runs a method like an ordinary function.
 """
+import itertools
+
 from .asm import assemble
 
 IMEM, DMEM, REGS = 0x000, 0x400, 0x800
@@ -65,6 +67,10 @@ class Host:
         """Program memory is only reachable while a thread is stopped, so all are stopped first."""
         await self.write(RUN, 0xF0)
         await self.write(IMEM, *program.words)
+        for address in sorted(program.data):
+            if address - 1 not in program.data:
+                run = itertools.takewhile(lambda a: a in program.data, itertools.count(address))
+                await self.write(DMEM + address, *(program.data[a] for a in run))
         for t, pc in program.entry.items():
             await self.write(ENTRY + t, pc)
 

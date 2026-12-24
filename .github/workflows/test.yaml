@@ -1,5 +1,8 @@
 name: test
 on: [push, workflow_dispatch]
+concurrency:                         # a newer push replaces a run that is still going
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-26.04
