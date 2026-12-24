@@ -1,0 +1,55 @@
+# Local checks. Run `make setup` once, then `make -j4 check`.
+# Kept apart from PDK_ROOT, which is often already set for another PDK.
+CMOS5L_PDK_ROOT ?= $(HOME)/.local/share/pdk/tt-cmos5l
+override PDK_ROOT := $(CMOS5L_PDK_ROOT)
+override PDK := ihp-sg13cmos5l
+VERILATOR ?= verilator
+PY       := $(CURDIR)/.venv/bin/python
+SOURCES  := $(shell sed -n 's/^    - "\(.*\)"/src\/\1/p' info.yaml)
+# A mapped netlist from another run can be tested with NETLIST=path/to/file.v
+SYNTH_NETLIST := build/synth_netlist.v
+NETLIST  ?= $(SYNTH_NETLIST)
+# Icarus 12 leaves the CMOS5L flip-flops at X, so gate-level runs need version 13.
+IVERILOG13 ?= $(HOME)/.local/opt/iverilog-13/bin
+
+export PDK_ROOT PDK CMOS5L_PDK_ROOT
+
+.PHONY: setup check lint test synth test-gl docs clean
+
+setup:
+	./scripts/setup.sh
+
+check: lint test synth test-gl
+
+lint:
+	$(VERILATOR) --lint-only -Wall -Wno-DECLFILENAME $(SOURCES)
+
+# Each simulation gets its own copy of test/, so they can run at the same time.
+define simulate
+	rm -rf build/$(1) && mkdir -p build && cp -r test build/$(1)
+	rm -rf build/$(1)/sim_build build/$(1)/results.xml
+	$(if $(2),cp $(2) build/$(1)/gate_level_netlist.v)
+	cd build/$(1) && PATH="$(3)$(CURDIR)/.venv/bin:$$PATH" $(MAKE) -f Makefile PWD="$$PWD" SRC_DIR=$(CURDIR)/src $(4) > run.log 2>&1 \
+	  || { tail -40 run.log; exit 1; }
+	@grep -E '\*\* TESTS=' build/$(1)/run.log
+	cd build/$(1) && $(PY) -m cocotb_tools.check_results results.xml
+endef
+
+test:
+	$(call simulate,rtl,,,)
+
+synth: $(SYNTH_NETLIST)
+	@cat build/area_summary.txt
+
+$(SYNTH_NETLIST): $(SOURCES) info.yaml scripts/synth.sh
+	./scripts/synth.sh
+
+test-gl: $(NETLIST)
+	$(call simulate,gl,$(NETLIST),$(IVERILOG13):,GATES=yes)
+
+# Fails until the pinout in info.yaml is filled in, as the docs workflow does.
+docs:
+	$(PY) tt/tt_tool.py --pdk $(PDK) --check-docs
+
+clean:
+	rm -rf build

@@ -1,8 +1,15 @@
 name: gds
 
+# A full 8x4 run takes hours, so it starts on demand (gh workflow run gds) or on a
+# gds-* tag, and a newer run replaces one still going on the same ref.
 on:
   push:
+    tags: ["gds-*"]
   workflow_dispatch:
+
+concurrency:
+  group: gds-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   gds:
