@@ -12,7 +12,9 @@ BASE="https://github.com/fossi-foundation/ciel-releases/releases/download/ihp-sg
 [ -d tt ] || git clone -q --depth 1 https://github.com/TinyTapeout/tt-support-tools tt
 
 [ -d .venv ] || uv venv -q --python 3.11 .venv
-uv pip install -q --python .venv/bin/python -r test/requirements.txt -r tt/requirements.txt
+# Two installs, because both lists pin pytest. The versions in test/ win.
+uv pip install -q --python .venv/bin/python -r tt/requirements.txt
+uv pip install -q --python .venv/bin/python -r test/requirements.txt
 
 mkdir -p "$PDK_ROOT"
 for part in stdcell io sram; do
