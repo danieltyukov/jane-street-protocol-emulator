@@ -22,7 +22,7 @@ of the clock for writing and an eighth for reading). A frame is a 16-bit header,
 (12 bits)`, then any number of 32-bit words. Reads have 8 idle bits after the header. While the header goes in, the
 status comes out: interrupt, mailbox taken, fault, flag set, running threads (4), words waiting for the host (3), the
 thread the first of them comes from (2), and `101`. A read of `804` takes out at most as many words as the status in front of it
-counted; what comes after those is not a word.
+counted; what comes after those is not a word. A word leaves with its last bit, so a frame that breaks off earlier has not taken it.
 
 | Address | Contents |
 |---|---|

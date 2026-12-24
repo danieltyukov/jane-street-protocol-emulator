@@ -17,6 +17,8 @@ for ps in 135 150 220 350; do for m in 1 2; do slot; want=$((want+1)); one "good
 for ps in 220 350; do for d in 33 42 67; do slot; want=$((want+1)); one "good.d$ps.$d" placer $ps DUTY=$d src/vn_placer.v & done; done
 slot; want=$((want+1)); one good.short placer 150 DUTY=67 src/vn_placer.v &       # more steps needed than a line has
 for ps in 300 436 671; do for m in 0 1; do slot; want=$((want+1)); one "good.t$ps.$m" timer $ps PULSE=$m src/vn_timer.v & done; done
+slot; want=$((want+1)); one good.t407.0 timer 407 PULSE=0 src/vn_timer.v &       # 41 steps come out as 256/256 clock
+slot; want=$((want+1)); one good.odd timer 436 ODD=1 src/vn_timer.v &
 for j in 0 1 3 5 7 9; do slot; want=$((want+1)); pause "good.w$j" $j src & done
 # what is broken | block | the case that has to expose it, with a step delay in front if it matters | edit
 i=0; rc=0
@@ -41,6 +43,8 @@ level compared one clock late|timer|PULSE=0|s/edge_val <= now4;/edge_val <= was4
 top group of taps ignored|timer|PULSE=0|s/for (g = 7;/for (g = 3;/
 short pulses not reported|timer|PULSE=1|s/blur     <= .*/blur <= 1'b0;/
 blur without its margin|timer|PULSE=0|s/units < 11'd232/units < 11'd300/
+an edge just a clock old counts as new|timer|407 PULSE=0|s/units > 11'd255/units > 11'd256/
+a tap that settled the wrong way ends the run|timer|ODD=1|s/= same | (/= same; wire [63:0] unused = (/
 LIST
 i=$((i+1)); cp -r src "$O/passed"; sed -i 's/past\[t\] <= t_we ? 1.b0 : is_past;/past[t] <= 1'"'"'b0;/;s/t_we = on && far;/t_we = 1'"'"'b0;/' "$O/passed/vn_core.v"
 echo "a T that has passed is forgotten in a long pause, and not taken along either" > "$O/bad$i.name"

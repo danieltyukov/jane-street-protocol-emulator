@@ -168,6 +168,18 @@ async def busy_memory(dut, loads):
 
 
 @cocotb.test()
+async def word_stays(dut):
+    """A frame that breaks off in the middle of a word for the host has not taken it."""
+    w = await Chip(dut).open(assemble(" li r0, 0x5a5\n push r0\n li r0, 0x17\n push r0\n halt"))
+    await w._clocks(100)
+    for bits in (25, 40, 55):
+        await w.host.frame(FIFO << bits - 16, bits)
+        assert (await w.host.status()).words == 2, f"after {bits} of 56 bits"
+    assert await w.host.read(FIFO, 2) == [0x5A5, 0x17]
+    assert (await w.host.status()).words == 0
+
+
+@cocotb.test()
 async def status_word(dut):
     """Every bit of the status, and the output pin that shows the same, before and after what it reports."""
     prog = assemble("""

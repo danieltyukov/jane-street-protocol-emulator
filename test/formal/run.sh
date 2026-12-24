@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Proofs, and broken versions of the design for which a counterexample must turn up.
 set -uo pipefail
+if [ $# = 2 ]; then       # run.sh SRC BLOCK: only the proof of one block, on the design in that folder
+  src=$(realpath "$1"); cd "$(dirname "$0")"; d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT; cp "$src"/*.v ./*.v "$d/"
+  sed "s#../../src/#$d/#; s#line_stub.v\$#$d/line_stub.v#; s#^store_check.v\$#$d/store_check.v#" "$2.sby" > "$d/run.sby"
+  cd "$d" && sby -f run.sby prove | tail -1; exit "${PIPESTATUS[0]}"
+fi
 cd "$(dirname "$0")"; rm -rf work; mkdir -p work; bad=0
 prove() { # name expected(pass|fail) [sed expression on the source]
   local dir="work/$1"; mkdir -p "$dir/src"; cp ../../src/*.v ./*.v "$dir/src/"

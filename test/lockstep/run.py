@@ -249,7 +249,8 @@ def compare(seed, cycles, exe, keep, detailed=None):
         b = theirs[i] if i < len(theirs) else None
         same = a and b and a[:3] == tuple(map(int, b[1:4])) and a[3] == int(b[4], 16) and (b[5] == "-" or a[4] == int(b[5], 16))
         if not same:
-            name = isa.OPNAME.get(prog.words[int((b[3] if b else a[2]))] >> 27)
+            pc = int(b[3] if b else a[2])
+            name = isa.OPNAME.get(prog.words[pc] >> 27) if pc < len(prog.words) else "behind the program"
             m = a and f"clock {a[0]} thread {a[1]} pc {a[2]} T {a[3]:08x} r {a[4]:08x}"
             return f"seed {seed}: instruction {i} ({name}): model {m}, chip {' '.join(b[1:]) if b else None}", {}
     if w.taken != [(t, v) for c, t, v in out if c < cycles]:

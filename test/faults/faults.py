@@ -124,10 +124,12 @@ def apply(fault, to):
 
 
 BENCHES = [("placer", 220, "DUTY=42"), ("placer", 220, "DUTY=67"), ("placer", 150, "DUTY=67"), ("placer", 150, "MIN=1"), ("placer", 350, "MIN=2"),
-           ("timer", 436, "PULSE=0"), ("timer", 436, "PULSE=1"), ("timer", 300, "PULSE=0"), ("timer", 671, "PULSE=0")]
+           ("timer", 436, "PULSE=0"), ("timer", 436, "PULSE=1"), ("timer", 300, "PULSE=0"), ("timer", 671, "PULSE=0"),
+           ("timer", 407, "PULSE=0"), ("timer", 436, "ODD=1")]
+PROOFS = ("vn_placer", "vn_store")               # these need sby and z3
 
 # Short tests of the pins, the host port and what the random programs cannot judge, before the many minutes of all.
-QUICK = "'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|status_word|memories|busy_memory|answer|promise/case=[0-4]'"
+QUICK = "'spi/mode=0|uart_receive/error=0.0|lpc|one_frame|first_late|status_word|memories|busy_memory|word_stays|answer|promise/case=[0-4]'"
 
 
 def tail(text):
@@ -153,6 +155,11 @@ def check(fault, chip):
                 r = subprocess.run(["vvp", "-n", f"{d}/u"], capture_output=True, text=True, timeout=120)
                 if not re.search(r"^PASS", r.stdout, re.M):
                     return "caught", f"unit bench, {ps} ps {extra}"
+            if shutil.which("sby") and (fault is None or fault[0][:-2] in PROOFS):
+                for block in [x for x in PROOFS if fault is None or fault[0] == f"{x}.v"]:
+                    r = subprocess.run([str(ROOT / "test/formal/run.sh"), str(src), block], capture_output=True, text=True, timeout=900)
+                    if r.returncode:                                      # 2: sby has a counterexample
+                        return ("caught", "proof") if r.returncode == 2 else ("error", f"the proof did not run: {tail(r.stdout + r.stderr)}")
             subprocess.run(["iverilog", "-g2012", "-DVN_FAST", "-P", "tb_pause.JUMPS=5", "-s", "tb_pause", "-o", f"{d}/w", *design,
                             str(ROOT / "test/unit/tb_pause.v")], check=True, capture_output=True)
             r = subprocess.run(["vvp", "-n", f"{d}/w"], capture_output=True, text=True, timeout=120)
