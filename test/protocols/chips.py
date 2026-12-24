@@ -601,4 +601,109 @@ async def sdio(bench):
     return w
 
 
-CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio}
+# -- RFFE: the MIPI specification is not public. Frames, start condition and parity:
+#    https://www.prodigytechno.com/blog/device/rffe-protocol/
+#    Command codes, bus park cycle and times: data sheet of onsemi's TCC-206, tables 14 and 25 to 29, figures 10 to 16,
+#    https://datasheet.chipsmall.com/TCC-206A-RT/548779.pdf
+
+class TuningController:
+    """A TCC-206 at slave address 7: writes of register 0, of one register and of a group, and reads of one register."""
+    DATA, CLK = 0, 2
+
+    def __init__(self, w, registers):
+        self.w, self.registers, self.bits, self.done = w, registers, None, []
+        self.moved = self.rose = self.fell = -10**9
+        self.start = self.sends = None
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        s = lambda x: w.units(x - w.grid) - 2
+        if pin == self.DATA and not w.level(self.CLK):
+            assert self.sends or t - self.fell >= s(5e-9), "hold time"
+            if level and self.bits is None:
+                self.start = [t]
+            elif self.bits is None and self.start:
+                self.start, self.bits, self.sends = self.start + [t], [], None
+        if pin == self.DATA:
+            self.moved = t
+        elif pin == self.CLK and level:
+            assert self.bits is not None, "a clock without a start condition"
+            assert t - self.fell >= s(11.25e-9)
+            if self.bits:
+                assert s(1 / 26e6) <= t - self.rose <= w.units(1 / 32e3), "32 kHz to 26 MHz"
+            self.rose = t
+            if self.sends:
+                bit = self.sends.pop(0)
+                w.drive(self.DATA, 1 - bit, t + w.units(1e-9))                 # not yet valid
+                w.drive(self.DATA, bit, t + w.units(9.11e-9))
+                if not self.sends:
+                    self.ending = True
+        elif pin == self.CLK and self.bits is not None:
+            assert t - self.rose >= s(11.25e-9) and (self.sends is not None or t - self.moved >= s(1e-9)), "set-up time"
+            self.fell = t
+            if not self.bits:
+                (a, b), slack = self.start, 2 * w.units(w.grid) + 2
+                assert abs((b - a) - (self.rose - b)) <= slack and b - a >= 2 * (t - self.rose) - slack, "one clock period each"
+            self._bit(w.level(self.DATA), t)
+
+    def _bit(self, bit, t):
+        self.bits.append(bit)
+        n, value = len(self.bits), lambda a, b: int("".join(map(str, self.bits[a:b])), 2)
+        frames = [(0, 13)]
+        command = value(4, 12) if n >= 13 else None
+        if n < 13:
+            return
+        mine = value(0, 4) == 7
+        if command >> 7:
+            count = 0
+        elif command >> 5 == 2 or command >> 5 == 3:                           # register write, register read
+            count = 1
+        else:
+            assert command >> 4 == 0, "a command that the data sheet does not have"
+            count = 2 + (command & 15)
+        reading = command >> 5 == 3
+        frames += [(13 + 9 * i + reading, 22 + 9 * i + reading) for i in range(count)]
+        for a, b in frames[:1] if reading else frames:
+            assert n < b or sum(self.bits[a:b]) % 2, "odd parity"
+        end = frames[-1][1]
+        if reading and n == 14:
+            assert not bit, "bus park"
+            data = self.registers.get(command & 31) if mine else None
+            if data is not None:
+                out = [data >> i & 1 for i in range(7, -1, -1)]
+                self.sends = out + [1 - sum(out) % 2, 0]
+        if n == end + 1:
+            assert not bit, "bus park"
+            if self.sends is not None:
+                self.w.drive(self.DATA, None, t + self.w.units(5e-9))
+            data = [value(a, b - 1) for a, b in frames[1:]]
+            self.done.append((value(0, 4), command, data))
+            if mine and command >> 7:
+                self.registers[0] = command & 0x7F
+            elif mine and command >> 5 == 2:
+                self.registers[command & 31] = data[0]
+            elif mine and not reading:
+                self.registers.update({data[0] + i: x for i, x in enumerate(data[1:])})
+            self.bits = self.start = None
+
+
+async def rffe(bench):
+    w = await bench.open(program("rffe"), modes={0: "tri"}, low=[0])
+    part = TuningController(w, {0x1A: 0x00, 0x1D: 0x23, 0x1E: 0x2E, 0x1F: 0x17})
+    say = lambda command, send=0, read=0: 7 << 8 | command | send << 16 | read << 24
+    w.send([say(0x80 | 0x48),                                                  # register 0
+            say(0x42, 1), 0x95000000,                                          # register 2
+            say(0x03, 5), 0x01551122, 0x33000000,                              # table 27: four registers from 1 on
+            say(0x7A, 0, 1), say(0x7E, 0, 1), say(0x62, 0, 1),                 # table 29: the status register; then two others
+            say(0x7E, 0, 1) ^ 1 << 8,                                          # nobody has the address 6
+            say(0x5C, 1), 0x40000000])
+    await w.play(80e-6 + 18 * w.latency, until=lambda: len(part.done) == 8 and len(w.words[0]) == 4)
+    await w.play(1e-6)
+    assert w.words[0] == [0, 0x2E, 0x11, 0xFFFFFFFF], w.words
+    assert [d[:2] for d in part.done] == [(7, 0xC8), (7, 0x42), (7, 3), (7, 0x7A), (7, 0x7E), (7, 0x62), (6, 0x7E), (7, 0x5C)], part.done
+    assert [part.registers[i] for i in (0, 1, 2, 3, 4, 0x1C)] == [0x48, 0x55, 0x11, 0x22, 0x33, 0x40] and part.bits is None
+    assert not w.level(0) and not await w.flags()
+    return w
+
+
+CASES = {"hd44780": hd44780, "tm1637": tm1637, "hx711": hx711, "iso7816": iso7816, "qspi": qspi, "sdio": sdio, "rffe": rffe}
