@@ -74,7 +74,8 @@ sum:    shr  r1, r5, 28
         shr  r1, r1, 1
         push r1
         beq  r0, r0, next
-clash:  li   r1, 2
+clash:  pin  1, 1
+        li   r1, 2
         push r1
         beq  r0, r0, next
 

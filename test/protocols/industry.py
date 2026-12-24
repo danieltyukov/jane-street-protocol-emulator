@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Vehicles, machines and measuring instruments. Each judge follows the public description named above it and sees only the wire."""
 from protocols.bench import program
-from protocols.drawn import little, pulses
+from protocols.drawn import big, little, pulses
 
 
 def highs(w, pin, start=0.0):
@@ -479,7 +479,142 @@ async def van(bench):
     return w
 
 
+# -- CAN FD: Bosch, CAN with Flexible Data-Rate, version 1.0, for the frame and the change of rate,
+#    https://web.archive.org/web/2014/http://www.bosch-semiconductors.de/media/pdf_1/canliteratur/can_fd_spec.pdf; the later ISO 11898-1
+#    adds the stuff count and a first 1 in the checksum: https://can-cia.org/can-knowledge/cyclic-redundancy-check-crc-in-can-frames,
+#    https://www.bosch-semiconductors.com/media/ip_modules/pdf_2/papers/icc_2015_mutter_1.pdf.
+#    Captured frames of a PEAK PCAN-USB Pro FD, identifier 42, data counting up from 0: sigrok-dumps, can/can_fd/arbitrary_traffic,
+#    can_fd_std_brs_8.sr and can_fd_std_brs_64.sr, from the start bit to the last bit of the checksum
+
+FD_CAPTURE_8 = f"{0x308a8208220a098304a0e0b9bab5bd:0123b}"
+FD_CAPTURE_64 = format(int("6115e0820c1413060941c1708248506c305a1c1f08244484c506a2c2e30591a1b1c1e8f0f88242444648"
+                           "4a4c4e50692a2b2c2d2e2f305899199a1a9b1b9c1e4e8ecf0f4f87d36b5ecb5", 16), "0592b")
+FD_LENGTHS = [*range(9), 12, 16, 20, 24, 32, 48, 64]
+
+
+def fd_checksum(bits, size):
+    return remainder(bits, 17, 0x1685B, 1 << 16) if size <= 16 else remainder(bits, 21, 0x102899, 1 << 20)
+
+
+def fd_frame(identifier, data):
+    """A frame up to its checksum, and the place of its bit rate switch."""
+    raw = [0] + bits_of(identifier, 11) + [0, 0, 1, 0, 1, 0] + bits_of(FD_LENGTHS.index(len(data)), 4) + \
+        [b for byte in data for b in bits_of(byte, 8)]
+    out, stuffed, switch = [], 0, 0
+    for i, bit in enumerate(raw):
+        if out[-5:] in ([0] * 5, [1] * 5):
+            out.append(1 - out[-1])
+            stuffed += 1
+        if i == 16:
+            switch = len(out)
+        out.append(bit)
+    count = bits_of(stuffed % 8 ^ stuffed % 8 >> 1, 3)
+    count.append(sum(count) % 2)
+    end = count + bits_of(fd_checksum(out + count, len(data)), 17 if len(data) <= 16 else 21)
+    for i in range(0, len(end), 4):
+        out += [1 - out[-1]] + end[i:i + 4]
+    return "".join(map(str, out)), switch
+
+
+class FdNode:
+    """A node that takes frames apart bit by bit, checks them and acknowledges, or begins a frame of its own together with the chip."""
+    SLOW, FAST, POINT = 2e-6, 0.5e-6, 0.8                              # the rate changes at the sampling point
+
+    def __init__(self, w):
+        self.w, self.answers, self.rival = w, True, None
+        self.frames, self.at, self.quiet, self.edges = [], None, None, []
+        w.watch(self.edge)
+
+    def edge(self, w, t, pin, level):
+        if pin:
+            return
+        if self.at is None:
+            assert not level and (self.quiet is None or t - self.quiet >= w.units(11 * self.SLOW - w.grid) - 2), "a busy bus"
+            self.at, self.bits, self.raw, self.stuffed, self.rate, self.end = t, "", [], 0, self.SLOW, None
+            if self.rival:
+                bits, switch = fd_frame(*self.rival)
+                for i, bit in enumerate(bits + "1"):
+                    w.drive(0, None if bit == "1" else 0, t + 1 + w.units(
+                        i * self.SLOW if i <= switch else switch * self.SLOW + self.turn(self.SLOW, self.FAST) + (i - switch - 1) * self.FAST))
+            w.later(t + w.units(self.POINT * self.SLOW), self.sample)
+        self.edges.append(t)
+        if level:
+            self.quiet = t
+
+    def turn(self, before, after):
+        return self.POINT * before + (1 - self.POINT) * after          # the length of the bit in which the rate changes
+
+    def sample(self, t):
+        w, bit, last = self.w, self.w.level(0, t), self.bits[-1:]
+        assert all(abs(e - self.at) <= w.units(w.grid) + 4 for e in self.edges), "a level that changes inside a bit"
+        self.edges, width = [], self.rate
+        self.bits += str(bit)
+        n = len(self.bits)
+        if self.end is None:
+            if self.bits[-6:-1] in ("00000", "11111"):
+                assert str(bit) != last, "six equal bits"
+                self.stuffed += 1
+            else:
+                self.raw.append(bit)
+                if len(self.raw) == 17:
+                    assert self.raw[0] == 0 and self.raw[12:] == [0, 0, 1, 0, 1], "a basic CAN FD frame that changes its rate"
+                    self.rate, width = self.FAST, self.turn(self.SLOW, self.FAST)
+                if len(self.raw) >= 22:
+                    self.size = FD_LENGTHS[int("".join(map(str, self.raw[18:22])), 2)]
+                    if len(self.raw) == 22 + 8 * self.size:
+                        self.end, self.body = n + (27 if self.size <= 16 else 32), self.bits
+        elif n == self.end:
+            tail = self.bits[len(self.body):]
+            assert all(a != b for a, b in zip((self.body[-1] + tail)[::5], tail[::5])), "fixed bits"
+            tail = "".join(b for i, b in enumerate(tail) if i % 5)
+            assert int(tail[:3], 2) == self.stuffed % 8 ^ self.stuffed % 8 >> 1 and tail[:4].count("1") % 2 == 0, "stuff count"
+            assert int(tail[4:], 2) == fd_checksum([int(b) for b in self.body + tail[:4]], self.size), "checksum"
+        elif n == self.end + 1:
+            assert bit, "delimiter"
+            self.rate, width = self.SLOW, self.turn(self.FAST, self.SLOW)
+            if self.answers:
+                w.drive(0, 0, self.at + w.units(width))
+                w.drive(0, None, self.at + w.units(width + self.SLOW))
+        elif n == self.end + 10:
+            assert self.bits[-9:] == ("0" if self.answers else "1") + "1" * 8, "end of frame"
+            data = bytes(int("".join(map(str, self.raw[i:i + 8])), 2) for i in range(22, len(self.raw), 8))
+            self.frames.append((int("".join(map(str, self.raw[1:12])), 2), data, self.bits[:self.end]))
+            self.at, self.quiet = None, self.at - w.units(7 * self.SLOW)
+            return
+        self.at += w.units(width)
+        w.later(self.at + w.units(self.POINT * self.rate), self.sample)
+
+
+async def can_fd(bench):
+    count = lambda n: (0x42, bytes(range(n)))
+    assert fd_frame(*count(8))[0] == FD_CAPTURE_8 and fd_frame(*count(64))[0] == FD_CAPTURE_64
+    w = await bench.open(program("can_fd"), modes={0: "od"})
+    dev = FdNode(w)
+    words = lambda frame: [FD_LENGTHS.index(len(frame[1])) << 16 | frame[0]] + big(frame[1])
+    # five equal bits before the checksum, where the first fixed bit takes the place of a stuffed one; an odd number of stuffed bits
+    sent = [count(8), (0x7FF, bytes([0xFF] * 11 + [0xE0])), (0x004, b"")]
+    w.send([word for frame in sent for word in words(frame)])
+    await w.play(1e-3 + 9 * w.latency, until=lambda: len(w.words[0]) == 3)
+    await w.play(30e-6)                                                # the end of the frame
+    mine, dev.rival = (0x5A3, b"\x01\x80"), (0x5A2, bytes(range(0xC0, 0xD0)))
+    w.send(words(mine))
+    await w.play(0.5e-3 + 3 * w.latency, until=lambda: len(w.words[0]) == 4)
+    dev.rival = None
+    w.send(words(mine))                                                # again, and ready before the other frame is over
+    await w.play(0.5e-3 + 3 * w.latency, until=lambda: len(w.words[0]) == 5)
+    await w.play(30e-6)
+    dev.answers = False
+    w.send(words(count(64)))
+    await w.play(1.5e-3 + 18 * w.latency, until=lambda: len(w.words[0]) == 6)
+    await w.play(30e-6)
+    assert w.words[0] == [0, 0, 0, 2, 0, 1], "acknowledged three times, another node was faster, acknowledged, not acknowledged"
+    assert [frame[:2] for frame in dev.frames] == [*sent, (0x5A2, bytes(range(0xC0, 0xD0))), mine, count(64)]
+    assert dev.frames[0][2] == FD_CAPTURE_8 and dev.frames[5][2] == FD_CAPTURE_64
+    assert not await w.flags()
+    return w
+
+
 CASES = {"arinc429": arinc429, "arinc429_slow": lambda bench: arinc429(bench, 12500),
          "sent": sent, "sent_pause": lambda bench: sent(bench, 300),
          "biss_c": biss_c, "biss_c_long_line": lambda bench: biss_c(bench, 100, 10), "ssi": ssi, "dcc": dcc,
-         "hdlc": hdlc, "van": van}
+         "hdlc": hdlc, "van": van, "can_fd": can_fd}
