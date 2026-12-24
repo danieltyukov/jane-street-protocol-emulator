@@ -211,25 +211,59 @@ def sigrok(world, pins, decoder, annotation, tmp_path, start=0.0, sample=10):
     return [line.split(": ", 1)[1] for line in r.stdout.splitlines()]
 
 
-class Follower:
-    """A driver outside the chip: pin `to` is pulled low while pin `of` is low."""
+class CanNode:
+    """Another node on a CAN bus. It looks at each bit at 80 %, acknowledges good frames, and sends its own when the bus is free:
+    exactly 11 bits after the last acknowledge or together with a start bit, so that both arbitrate."""
 
-    def __init__(self, world, of, to):
-        self.of, self.to = of, to
-        world.watch(lambda w, t, pin, level: w.drive(to, None if level else 0, t + w.units(20e-9)) if pin == of else None)
+    def __init__(self, world, baud=500000, pin=0):
+        self.w, self.pin, self.bit = world, pin, world.units(1 / baud)
+        self.queue, self.frames, self.at, self.free = [], [], None, None
+        world.watch(self.edge)
 
+    def send(self, identifier, data):
+        self.queue.append((identifier, data))
+        if self.at is None and (self.free is None or self.w.now > self.free):
+            self.w.drive(self.pin, 0)
 
-class CanRival:
-    """Starts a frame together with the chip and wins the arbitration at bit `at` (0 is the start bit)."""
+    def edge(self, w, t, pin, level):
+        if pin == self.pin and not level and self.at is None:
+            assert self.free is None or t >= self.free - w.units(w.grid) - self.bit / 50, "a start bit on a busy bus"
+            self.at, self.bits, self.end = t, "", None
+            self.mine = can_wire(*self.queue[0]) if self.queue else ""
+            w.drive(pin, 0 if self.mine else None, t + 1)
+            w.later(t + 0.8 * self.bit, self.sample)
 
-    def __init__(self, world, at, baud, pin=0):
-        def edge(w, t, p, level):
-            if p == pin and not level and not self.seen:
-                self.seen = True
-                w.drive(pin, 0, t + w.units(at / baud))
-                w.drive(pin, None, t + w.units((at + 1) / baud))
-        self.seen = False
-        world.watch(edge)
+    def sample(self, t):
+        w, bit = self.w, str(self.w.level(self.pin, t))
+        self.bits += bit
+        n = len(self.bits)
+        after = self.at + n * self.bit                                     # where the next bit begins
+        if self.mine and n <= len(self.mine) and bit != self.mine[n - 1]:
+            assert bit == "0" and n <= 12, "a bit that nobody else may send"
+            self.mine = ""                                                 # lost the arbitration
+        if self.mine:
+            w.drive(self.pin, None if n >= len(self.mine) or self.mine[n] == "1" else 0, after)
+        if self.end is None:
+            raw = can_unstuff(self.bits)
+            if raw and len(raw) >= 19 and len(raw) == 34 + 8 * int(raw[15:19], 2):
+                self.end, self.data = n, bytes(int(raw[i:i + 8], 2) for i in range(19, len(raw) - 15, 8))
+                self.identifier = int(raw[1:12], 2)
+                assert can_wire(self.identifier, self.data) == self.bits, "a frame with a wrong checksum"
+        elif n == self.end + 1:
+            assert bit == "1", "delimiter"
+            if not self.mine:
+                w.drive(self.pin, 0, after)
+                w.drive(self.pin, None, after + self.bit)
+        elif n == self.end + 10:
+            assert self.bits[-8:] == "1" * 8, "end of frame"
+            self.frames.append((self.identifier, self.data, "it" if self.mine else "the chip", self.bits[self.end + 1] == "0"))
+            if self.mine:
+                self.queue.pop(0)
+            self.at, self.free = None, after + 3 * self.bit
+            if self.queue:
+                w.drive(self.pin, 0, self.free)
+            return
+        w.later(after + 0.8 * self.bit, self.sample)
 
 
 class OneWireSlave:
@@ -565,9 +599,9 @@ class GameConsole:
                 world.drive(clock, 1, at(start + 24e-6 + i * 12e-6))
 
 
-def can_wire(ident, data):
-    """The bits of a CAN data frame as they are on the wire, stuffed, from the start bit to the end of the checksum."""
-    text = f"0{ident:011b}000{len(data):04b}" + "".join(f"{x:08b}" for x in data)
+def can_wire(ident, data, code=None, remote=0):
+    """The bits of a CAN frame as they are on the wire, stuffed, from the start bit to the end of the checksum."""
+    text = f"0{ident:011b}{remote}00{len(data) if code is None else code:04b}" + "".join(f"{x:08b}" for x in data)
     crc = 0
     for c in text + "0" * 15:                    # long division by x^15 + x^14 + x^10 + x^8 + x^7 + x^4 + x^3 + 1
         crc = crc << 1 | int(c)
@@ -578,6 +612,18 @@ def can_wire(ident, data):
         if wire[-5:] in ("00000", "11111"):
             wire += "10"[int(c)]
     return wire
+
+
+def can_unstuff(wire):
+    """The bits without the stuffed ones, or None if a stuffed one comes next."""
+    raw, run, stuffed = "", 0, False
+    for i, bit in enumerate(wire):
+        same = i and bit == wire[i - 1]
+        assert not (stuffed and same), "six equal bits"
+        raw += "" if stuffed else bit
+        run = run + 1 if same else 1
+        stuffed = run == 5
+    return None if stuffed else raw
 
 
 def usb_crc(data, width, poly):

@@ -4,7 +4,7 @@
 run() plays one entry on the model or on the chip and returns the bench; decode() asks sigrok.
 """
 from protocols.bench import program
-from protocols.devices import (can_wire, AvrTarget, CanRival, CecFollower, Follower, GameConsole, I2cTarget, IecDrive, LpcPort,
+from protocols.devices import (can_wire, AvrTarget, CanNode, CecFollower, GameConsole, I2cTarget, IecDrive, LpcPort,
                                MicrowireMemory, OneWireSlave, Phy, SdCard, ShiftRegister, SwdTarget, SwimTarget,
                                Generator, PdiTarget, Sda2506, SoundChip, ethernet_frames, seconds, sigrok)
 
@@ -25,7 +25,7 @@ FRAME = bytes.fromhex("ffffffffffff" "02005e000001" "0800") + bytes(range(46))
 USB = dict(pins=dict(dp=0, dm=2), modes={0: "tri", 2: "tri", 1: "in", 3: "in"}, annotation="usb_packet",
            decoder="usb_signalling:dp=dp:dm=dm:signalling=low-speed,usb_packet:signalling=low-speed")
 CAN = dict(pins=dict(can=0), decoder="can:can_rx=can:nominal_bitrate=500000", annotation="can=fields",
-           modes={0: "od", 1: "od"}, ACK=1)
+           modes={0: "od"})
 
 
 def pull(pin, start, seconds):
@@ -69,7 +69,7 @@ CASES = [
          "Start of frame", "Identifier: 291 (0x123)", "Identifier extension bit: standard frame", "Reserved bit 0: 0",
          "Remote transmission request: data frame", "Data length code: 3", "Data byte 0: 0xde", "Data byte 1: 0xad",
          "Data byte 2: 0xbe", "CRC-15 sequence: 0x7dc2", "CRC delimiter: 1", "ACK slot: ACK", "ACK delimiter: 1",
-         "End of frame"], device=lambda w: Follower(w, 1, 0), answers=[0], **CAN),
+         "End of frame"], device=CanNode, answers=[0], **CAN),
     Case("usb_ls_tx", [0xC3 | 4 << 8 | 1 << 16, 0x55FF00AA], 100e-6, expect=[
          "SYNC: 00000001", "PID: DATA0", "Databyte: AA", "Databyte: 00", "Databyte: FF", "Databyte: 55",
          "CRC16: 0xCC5F", "DATA0 [ AA 00 FF 55 ]"], **USB),
@@ -306,27 +306,86 @@ async def ethernet(bench):
 
 
 async def can_stuffed_ends(bench, idents=(0x123, 0x03B, 0x048, 0x2A5)):
-    """Whatever a frame ends with, the receiver acknowledges in the second bit after it, and in no other."""
-    w = await bench.open(program("can", ACK=1), modes={0: "od", 1: "od"})
-    Follower(w, 1, 0)
+    """Whatever a frame ends with: sent by the chip it is right and comes back acknowledged, and one from another node is
+    acknowledged in the second bit after it, and in no other."""
+    w = await bench.open(program("can"), modes={0: "od"})
+    node, want = CanNode(w), []
     for n, ident in enumerate(idents):
-        wire = can_wire(ident, [0x55])
-        first = [len(x) for x in w.wave[:2]]
         w.send([ident | 1 << 16, 0x55000000, 0])
-        await w.play(200e-6 + 6 * w.latency, until=lambda: len(w.words[0]) > n and len(w.words[1]) > 3 * n + 2)
-        assert w.words[0][n:] == [0], f"{ident:03x}, which ends in {wire[-6:]}: not acknowledged"
-        assert w.words[1][3 * n:] == [ident | 1 << 16, 0x55, 0]
-        start, low, high = (w.wave[p][i][0] / w.units(2e-6) for p, i in ((0, first[0]), (1, first[1]), (1, first[1] + 1)))
-        assert abs(low - start - len(wire) - 1) < 0.2 and abs(high - low - 1) < 0.01
+        await w.play(200e-6 + 6 * w.latency, until=lambda: len(w.words[0]) > n and len(w.words[1]) > 6 * n + 2)
         await w.play(20e-6)
+        node.send(ident, b"\x55")
+        await w.play(200e-6, until=lambda: len(w.words[1]) > 6 * n + 5)
+        await w.play(20e-6)
+        want += [(ident, b"\x55", "the chip", True), (ident, b"\x55", "it", True)]
+        assert node.frames == want, f"{ident:03x}, which ends in {can_wire(ident, [0x55])[-6:]}"
+        assert w.words[1][6 * n:] == [ident | 1 << 16, 0x55000000, 0] * 2
+        low, high = (t / w.units(2e-6) for t, _ in w.wave[0][-2:])
+        start = node.free / w.units(2e-6) - 13 - len(can_wire(ident, [0x55]))
+        assert abs(low - start - len(can_wire(ident, [0x55])) - 1) < 0.2 and abs(high - low - 1) < 0.01, "the acknowledge"
+    assert w.words[0] == [0] * len(idents)
     assert not await w.flags(0) and not await w.flags(1)
     return w
 
 
 async def can_arbitration(bench):
-    w = await bench.open(program("can", ACK=1), modes={0: "od", 1: "od"})
-    CanRival(w, 3, 500000)                              # the identifier's third bit is a 1 in 0x123
-    w.send([0x123 | 3 << 16, 0xDEADBE00, 0])
-    await w.play(60e-6 + 6 * w.latency, until=lambda: w.words[0])
-    assert w.words[0] == [0x104]
+    """Another node starts together with the chip. The lower identifier wins, the other frame comes after it, and both get there."""
+    w = await bench.open(program("can"), modes={0: "od"})
+    node = CanNode(w)
+    full = bytes.fromhex("0102030405060788")
+    node.queue = [(0x0F0, full), (0x124, b"")]
+    w.send([0x123 | 3 << 16, 0xDEADBE00, 0] * 2)                         # what is lost has to be sent again
+    await w.play(0.9e-3 + 6 * w.latency, until=lambda: len(node.frames) == 3)
+    assert w.words[0] == [0x104, 0]
+    assert node.frames == [(0x0F0, full, "it", True), (0x123, b"\xde\xad\xbe", "the chip", True), (0x124, b"", "it", True)]
+    await w.play(20e-6)
+    assert w.words[1] == [0x0F0 | 8 << 16, 0x01020304, 0x05060788, 0x123 | 3 << 16, 0xDEADBE00, 0, 0x124, 0, 0]
+    assert not await w.flags(0) and not await w.flags(1)
+    return w
+
+
+async def can_lengths(bench, clock=60, lengths=(0, 8)):
+    """Every length both ways. The other node wins in the last bit of the identifier, and the chip sends its frame again."""
+    w = await bench.open(program("can", clock=clock), modes={0: "od"})
+    node = CanNode(w)
+    for i, n in enumerate(lengths):
+        data = bytes(range(0xF1, 0xF1 + n))
+        whole = [int.from_bytes(data.ljust(8, b"\0")[k:k + 4], "big") for k in (0, 4)]
+        node.queue.append((0x2C0, data))
+        w.send([0x2C1 | n << 16, *whole] * 2)
+        await w.play(0.7e-3 + 9 * w.latency, until=lambda: len(w.words[0]) == 2 * i + 2 and len(w.words[1]) == 6 * i + 6)
+        await w.play(20e-6)
+        assert w.words[0][2 * i:] == [0x10C, 0]
+        assert w.words[1][6 * i:] == [0x2C0 | n << 16, *whole, 0x2C1 | n << 16, *whole]
+        assert node.frames[2 * i:] == [(0x2C0, data, "it", True), (0x2C1, data, "the chip", True)]
+    assert not await w.flags(0) and not await w.flags(1)
+    return w
+
+
+async def can_odd_frames(bench):
+    """A request without data, a length code that means 8, and a wrong checksum, which nobody may acknowledge."""
+    w = await bench.open(program("can"), modes={0: "od"})
+    data, bit = bytes(range(8)), w.units(2e-6)
+    broken = can_wire(0x155, b"\x33")
+    broken = broken[:-3] + ("001" if broken[-3:] != "001" else "010")
+    for i, (wire, words) in enumerate([(can_wire(0x155, b"", 5, 1), [0x955, 0, 0]),
+                                       (can_wire(0x156, data, 13), [0x80156, 0x00010203, 0x04050607]),
+                                       (broken, [0x80010155, 0x33000000, 0])]):
+        begin = w.now + 12 * bit
+        for k, c in enumerate(wire + "1"):
+            w.drive(0, None if c == "1" else 0, begin + k * bit)
+        await w.play((14 + len(wire)) * 2e-6)
+        assert w.level(0, begin + (len(wire) + 1.5) * bit) == (words[0] >> 31), "the acknowledge"
+        await w.play(10e-6 + 3 * w.latency, until=lambda: len(w.words[1]) == 3 * i + 3)
+        assert w.words[1][3 * i:] == words
+    assert not await w.flags(0) and not await w.flags(1)
+    return w
+
+
+async def can_alone(bench):
+    """Nobody else is there, and the chip does not take its own voice for an answer."""
+    w = await bench.open(program("can"), modes={0: "od"})
+    w.send([0x123 | 1 << 16, 0x55000000, 0])
+    await w.play(200e-6 + 3 * w.latency, until=lambda: w.words[0])
+    assert w.words[0] == [1]
     return w

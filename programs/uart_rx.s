@@ -4,7 +4,7 @@
 .equ BIT baud(BAUD)
 .equ RX 0                        ; pin number
 .thread 0
-        cfg  timed, 8 | RX
+        cfg  timed, RX << 4 | 8 | RX
         cfg  period, BIT
         liw  r7, 100ms
         sync 0

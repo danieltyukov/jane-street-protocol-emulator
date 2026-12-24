@@ -633,6 +633,21 @@ async def can_arbitration(dut):
 
 
 @cocotb.test()
+async def can_lengths(dut):
+    await decoded.can_lengths(Chip(dut))
+
+
+@cocotb.test()
+async def can_odd_frames(dut):
+    await decoded.can_odd_frames(Chip(dut))
+
+
+@cocotb.test()
+async def can_alone(dut):
+    await decoded.can_alone(Chip(dut))
+
+
+@cocotb.test()
 async def i2c_memory(dut):
     await targets.i2c_memory(Chip(dut))
 

@@ -66,6 +66,7 @@ def test_uart_transmit_sigrok(tmp_path):
 @pytest.mark.parametrize("baud,error", [(115200, 0), (115200, 0.03), (115200, -0.03), (1000000, 0.02)])
 def test_uart_receive(baud, error):
     run(uart.receive, baud, error)
+    run(uart.receive, baud, error, pin=5)
 
 
 def test_judge_rejects_a_wrong_rate():
@@ -134,6 +135,19 @@ def test_ethernet():
 
 def test_can_arbitration():
     run(decoded.can_arbitration)
+
+
+@pytest.mark.parametrize("clock", [40, 60])
+def test_can_lengths(clock):
+    run(decoded.can_lengths, clock=clock, lengths=range(9))
+
+
+def test_can_odd_frames():
+    run(decoded.can_odd_frames)
+
+
+def test_can_alone():
+    run(decoded.can_alone)
 
 
 @pytest.mark.parametrize("rate", [100000, 400000])

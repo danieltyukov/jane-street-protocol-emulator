@@ -16,13 +16,13 @@ async def transmit(bench, baud, text=TEXT):
     return w
 
 
-async def receive(bench, baud, error=0.0, text=TEXT):
+async def receive(bench, baud, error=0.0, text=TEXT, pin=0):
     """The sender's clock may be off. Characters come back to back."""
-    w = await bench.open(program("uart_rx", BAUD=baud), modes={0: "in"})
+    w = await bench.open(program("uart_rx", BAUD=baud, RX=pin), modes={pin: "in"})
     t, bit = w.now / 256 / w.clock + 20e-6, (1 + error) / baud
     for c in text:
         for b in [0] + [c >> i & 1 for i in range(8)] + [1]:
-            w.drive(0, b, w.units(t))
+            w.drive(pin, b, w.units(t))
             t += bit
     await w.play(20e-6 + (10 * len(text) + 3) * bit + 20e-6 + 4 * w.latency, until=lambda: len(w.words[0]) == len(text))
     assert bytes(w.words[0]) == text and not await w.flags()
