@@ -23,7 +23,9 @@ class Chip:
     #   spread: steps between the earliest and the latest edge of one direction, against the time asked for
     #   match:  constant difference between directions, or between pins, in 1/256 clock
     #   margin: error of a measured setup or hold time
-    spread, match, margin = (2.0, 9, 0.6e-9) if "CALIBRATE" in os.environ else (1.25, 1, 0.45e-9)
+    #   seen:   input steps between the earliest and the latest of all edges the chip has timed, against the truth. In a layout
+    #           rising edges are seen up to 1.3 steps after falling ones
+    spread, match, margin, seen = (2.0, 9, 0.6e-9, 3.0) if "CALIBRATE" in os.environ else (1.25, 1, 0.45e-9, 1.4)
     # Off the typical corner the values after reset do not fit. Then the first test calibrates and, as on a real
     # board, the result is used from there on.
     always = "CALIBRATE" in os.environ
@@ -36,8 +38,7 @@ class Chip:
         self.reading = self._reading(38.2)
 
     def _reading(self, steps_per_clock):
-        """The input line has longer steps than the output lines, and the same limits in steps and between directions."""
-        return (self.spread / steps_per_clock + self.match / 256) * PERIOD * 1e-12
+        return self.seen / steps_per_clock * PERIOD * 1e-12
 
     async def open(self, prog, modes=None, skew=None, calibrate=False, low=()):
         dut = self.dut

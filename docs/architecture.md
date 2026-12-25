@@ -137,6 +137,7 @@ the storage that is unknown in that first clock, and one early look would spoil 
 | Delay step in the finished layout, wires included | 0.15 ns at the fast corner, 0.23 typical, 0.36 slow |
 | Step of the line that times input edges, likewise | 0.28 ns at the fast corner, 0.41 typical, 0.64 slow |
 | Hundred edges spread over the clock, earliest to latest against the time asked for | 0.3 ns at the fast corner, 0.4 typical, 0.5 slow, in simulation with the layout's delays |
+| The same for 128 input edges | 0.5 ns at the fast corner, 1.0 typical, 1.4 slow. About half of it is constant: rising edges are seen 0.2, 0.5 and 0.7 ns after falling ones |
 | Instructions | 15 million a second per thread |
 | Distance between two actions of a thread, sustained | 4 clocks per instruction, one instruction per word with `send` |
 | Lead a program needs before the time of its action | 10 clocks |

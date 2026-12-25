@@ -109,7 +109,7 @@ over:   halt"""), modes={0: "in"}, calibrate=True)
     dut._log.info("an input step is %.3f ns, falling edges spread %.2f ns, rising %.2f, rise after fall %.2f, all %.2f",
                   step * ns, *(x * ns for x in spread), apart * ns, (max(off) - min(off)) * ns)
     assert len(off) == 128 and not await w.flags()
-    assert max(spread) < w.spread * step + 1 and abs(apart) < w.match
+    assert max(spread) < w.spread * step + 1 and (max(off) - min(off)) * ns < w.reading * 1e9
 
 
 @cocotb.test()

@@ -13,11 +13,12 @@ when it should: the broken versions below are part of the test suite.
 | Is the line right in every setting? | 300 random combinations of line code, stuffing, bit order and bit period against a second description of the line, made of lists of bits | `test/model/test_line.py` |
 | Are the signals really the protocol? | Judged by sigrok's decoders and by models of the other device, on the reference model and again on the chip | `test/protocols`, `test/model`, `test/test.py` |
 | Does an edge land where it was asked to? | Unit benches of the edge placer and the edge timer at the step delays of the process corners, and at clock duty cycles from 33 to 67 % | `test/unit` |
+| How exact is the time of an input edge? | 128 edges spread over the clock, given to the whole chip. The times it notes have to agree to within 1.4 steps of the input line, and in the finished layout to within 3 | `input_edges` in `test/test.py` |
 | Does the chip measure other devices correctly? | It measures a simulated device whose setup and hold times are known, from nothing but its answers, and has to find both to within 0.45 ns | `margins` in `test/test.py` |
 | Can the placer ever go wrong? | Proof, for any sequence of requests | `test/formal` |
 | Are the latches safe? | Proof that the latch storage equals a register file, for any writes and any clock | `test/formal` |
-| Does the mapped netlist still work? | The same chip tests on the gates | `make test-gl` |
-| Does it still work with the delays of the finished layout? | Chip tests on the routed netlist with the extracted delay of every cell and wire, at three corners | `make test-routed` |
+| Does the mapped netlist still work? | 94 of the chip tests on the gates, also on GitHub after every layout. The 58 tests of the newest programs are left to the next row | `make test-gl` |
+| Does it still work with the delays of the finished layout? | All 152 chip tests that need no RTL, on the routed netlist with the extracted delay of every cell and wire, at three corners | `make test-routed` |
 | Would the tests notice a mistake? | The design is broken by rule in 2,190 places, one at a time, and each fault has to make a test fail | [`test/faults`](../test/faults/README.md) |
 | Does it work outside a simulator? | The same RTL on an FPGA, talking to a chip we did not make | [`fpga/`](../fpga/README.md) |
 
@@ -81,13 +82,15 @@ of the 300.
 ## With the delays of the finished layout
 
 The routed netlist is simulated with the delay of every cell and wire, extracted at the fast, typical and slow corner. The delay lines
-are then 63 real cells per line, no longer a model. All 90 chip tests that can run on a netlist pass at all three corners. The
+are then 63 real cells per line, no longer a model. All 152 chip tests that can run on a netlist pass at all three corners. The
 other 20 jump ahead in time by setting the clock counter, and need the RTL.
 
-Five tests failed at first. Two of them showed a limit at the fast corner that no document mentioned ([below](#what-the-tests-found)).
-One had stopped before the answer came. In the last two, the model of an I2C device refused a clock that was low for 0.16 ns less
+Eight tests failed at first. Two of them showed a limit at the fast corner that no document mentioned ([below](#what-the-tests-found)).
+One had stopped before the answer came. In two, the model of an I2C device refused a clock that was low for 0.16 ns less
 than 1.3 us, the shortest time the bus allows and exactly what the programs ask for. An edge can be off by one delay step, so the
-model now allows one.
+model now allows one. The last three hold the times of input edges against the truth. They showed at the slow corner that rising
+edges are seen 0.7 ns after falling ones, which is now in the [limits](architecture.md#limits), and their own limit follows the
+length of an input step.
 
 ## Proofs
 
