@@ -1,4 +1,5 @@
-; Logic analyzer: waits for a trigger, then notes when each edge on p0, p1 and p2 happened, to 1/256 clock (65 ps).
+; Logic analyzer: waits for a trigger, then notes when each edge on p0, p1 and p2 happened, in 1/256 clock (65 ps). The input lines
+; have steps of about 0.41 ns.
 ; Host word to thread 0: the pin whose edges can be the trigger in 18:16, the pins that matter in 7:0, and in 15:8 the levels they
 ; must have after that edge, for at least 8 clocks. 0x00101 is a rising edge of p0, 0x00909 the same while p3 is high.
 ; Thread 0 returns the levels of all pins 1 us after the trigger. Threads 1 to 3, for p0 to p2, each return the number of edges

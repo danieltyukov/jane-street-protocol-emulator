@@ -10,8 +10,9 @@ You can also include images in this folder and reference them in the markdown. E
 ## How it works
 
 Vernier runs communication protocols from firmware. Its programs do not toggle pins; they say at what time an edge has
-to happen, in steps of 1/256 clock, and hardware puts it there with calibrated delay lines. Input edges are timed
-the same way. Four threads run independently, each with a bit engine for clocks, line codes, bit stuffing and CRC.
+to happen, in steps of 1/256 clock, and hardware puts it there with calibrated delay lines. Other delay lines time
+input edges, in steps of about 0.41 ns. Four threads run independently, each with a bit engine for clocks, line codes, bit
+stuffing and CRC.
 
 Because the position of an edge is a number, a register can shift all edges of a pin while a program runs
 unchanged. That turns every protocol program into a measurement of the connected device: move the data closer to

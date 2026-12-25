@@ -89,9 +89,9 @@ selector add the rest, less than half a clock.
 
 ## Timing an input edge
 
-The input runs down a line of the same kind with larger steps, and 64 registers sample every step at once. The
-number of steps the edge has passed is the time since it arrived. The samples get a full clock to settle before
-they are counted, and a single wrong one inside a run of equal ones is ignored.
+The input runs down a line of the same kind with larger steps, because this line has to outlast a whole clock at every corner, and
+64 registers sample every step at once. The number of steps the edge has passed is the time since it arrived. The samples get a
+full clock to settle before they are counted, and a single wrong one inside a run of equal ones is ignored.
 
 ## Calibration
 
@@ -135,6 +135,7 @@ the storage that is unknown in that first clock, and one early look would spoil 
 |---|---|
 | Resolution of T | 65 ps |
 | Delay step in the finished layout, wires included | 0.15 ns at the fast corner, 0.23 typical, 0.36 slow |
+| Step of the line that times input edges, likewise | 0.28 ns at the fast corner, 0.41 typical, 0.64 slow |
 | Hundred edges spread over the clock, earliest to latest against the time asked for | 0.3 ns at the fast corner, 0.4 typical, 0.5 slow, in simulation with the layout's delays |
 | Instructions | 15 million a second per thread |
 | Distance between two actions of a thread, sustained | 4 clocks per instruction, one instruction per word with `send` |

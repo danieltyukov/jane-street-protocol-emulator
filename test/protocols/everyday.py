@@ -324,7 +324,7 @@ async def logic_analyzer(bench):
             level = levels >> pin ^ sum(t < 1e-6 for t in times)    # the level before the first edge, from that after 1 us
             for t, (true, after) in zip(times, want[pin]):
                 level ^= 1
-                assert abs(t - true) < 1e-9, f"p{pin}: an edge at {true * 1e9:.2f} ns was seen at {t * 1e9:.2f}"
+                assert abs(t - true) < 1e-10 + w.reading, f"p{pin}: an edge at {true * 1e9:.2f} ns was seen at {t * 1e9:.2f}"
                 assert level & 1 == after
 
     wires = Wires(w, {0: 0, 1: 0, 2: 1, 3: 0})
@@ -412,7 +412,7 @@ async def quadrature_decoder(bench):
         await w.play(5 * every + 4e-6)
         for k in range(4):
             step, _ = await ask()
-            assert now() < knob.t and abs(step - direction * 2 * every) < 1e-9, f"{step * 1e9:.2f} ns, not twice {every * 1e9:.2f}"
+            assert now() < knob.t and abs(step - direction * 2 * every) < 1e-10 + w.reading, f"{step * 1e9:.2f} ns, not twice {every * 1e9:.2f}"
             await w.play(0.37 * every)
         await w.play(knob.t - now() + 2.5 * every + 5e-6)
         step, before = await ask()                                  # it has stopped, so the speed gets less with every look

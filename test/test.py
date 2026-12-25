@@ -15,7 +15,7 @@ from cocotb.triggers import RisingEdge, Timer
 
 HERE = pathlib.Path(__file__).resolve()
 sys.path[:0] = [str(HERE.parent)] + [str(p / "tools") for p in HERE.parents if (p / "programs").is_dir()]
-from chip import Chip  # noqa: E402
+from chip import PERIOD, Chip  # noqa: E402
 from protocols import buses, decoded, drawn, more, promises, targets, together, uart  # noqa: E402
 from protocols.bench import assemble  # noqa: E402
 from vernier.host import CAL, ENTRY, FLAGS, FIFO, IMEM, LATE, LOOP, MAIL, NOW, RUN  # noqa: E402
@@ -76,6 +76,40 @@ next:   pin  3, r2
         assert abs(apart - fixed - skew) < 1
         assert max(abs(x) for x in (fixed, *rise_fall)) < w.match
         assert not await w.flags()
+
+
+@cocotb.test()
+async def input_edges(dut):
+    """Somebody else's edges, 128 of them spread over the clock, and the times the chip notes for them."""
+    w = await Chip(dut).open(assemble("""
+        cfg  timed, 8
+        liw  r7, 100us
+        li   r2, 0
+        li   r3, 128
+        sync 0
+next:   edge r1, either, r7, over
+        st   r1, [r2]
+        add  r2, r2, 1
+        bne  r2, r3, next
+        li   r2, 0
+tell:   ld   r1, [r2]
+        push r1
+        add  r2, r2, 1
+        bne  r2, r3, tell
+over:   halt"""), modes={0: "in"}, calibrate=True)
+    begin, true = w.now + 64 * 256, []
+    for k in range(128):
+        true.append(begin + k * (40 * 256 + 75))                        # falling and rising in turn
+        w.drive(0, k & 1, true[-1])
+    await w.play(5e-3, until=lambda: len(w.words[0]) == 128)
+    off = [(seen - t + 2**31) % 2**32 - 2**31 for seen, t in zip(w.words[0], true)]
+    ways = off[0::2], off[1::2]
+    spread, apart = [max(x) - min(x) for x in ways], sum(ways[1]) / 64 - sum(ways[0]) / 64
+    step, ns = 256 / w.calibration["steps_per_clock"], PERIOD * 1e-3 / 256
+    dut._log.info("an input step is %.3f ns, falling edges spread %.2f ns, rising %.2f, rise after fall %.2f, all %.2f",
+                  step * ns, *(x * ns for x in spread), apart * ns, (max(off) - min(off)) * ns)
+    assert len(off) == 128 and not await w.flags()
+    assert max(spread) < w.spread * step + 1 and abs(apart) < w.match
 
 
 @cocotb.test()

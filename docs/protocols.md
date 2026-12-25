@@ -125,8 +125,8 @@ among them has a program here too, except HUB75, which needs 14 wires. These sev
 | Manchester code, 10 Mbit/s | `manchester` | both ends | Manchester receiver that checks every edge; receiving with senders 2 % off |
 | Differential Manchester code (biphase mark), 10 Mbit/s | `diff_manchester` | both ends | receiver that looks only at the times of the changes; receiving with senders 2 % off, from either level |
 | Serial data with a clock and a valid pin, up to 3 MHz | `clocked_input` | receiver | master with its own clock, 1 % off either way, with jitter, with and without pauses |
-| Logic analyzer: times of the edges on three pins after a trigger | `logic_analyzer` | instrument | every reported time held against the edges that were made, to 1 ns |
-| Incremental encoder, up to 1.2 M steps/s | `quadrature_decoder` | reader, count and speed | encoder model that turns, stops, trembles and changes its speed; the time per step to 1 ns |
+| Logic analyzer: times of the edges on three pins after a trigger | `logic_analyzer` | instrument | every reported time held against the edges that were made, to 0.7 ns |
+| Incremental encoder, up to 1.2 M steps/s | `quadrature_decoder` | reader, count and speed | encoder model that turns, stops, trembles and changes its speed; the time per step to 0.7 ns |
 
 And nineteen that are common in their field:
 

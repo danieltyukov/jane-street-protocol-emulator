@@ -27,6 +27,7 @@ def program(name, clock=60, **settings):
 
 class ModelBench(World):
     grid = 0.0                       # how far an edge may be from where it was asked for, in seconds
+    reading = 0.0                    # how far apart two edges of an input may seem, against the truth, in seconds
     latency = 0.0                    # what a word costs the host, in seconds
 
     def __init__(self, prog, modes=None, skew=None, calibrate=False, low=()):

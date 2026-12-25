@@ -33,6 +33,11 @@ class Chip:
 
     def __init__(self, dut, duty=0.5):
         self.dut, self.clock, self.tasks, self.high = dut, 60e6, [], round(duty * PERIOD)
+        self.reading = self._reading(38.2)
+
+    def _reading(self, steps_per_clock):
+        """The input line has longer steps than the output lines, and the same limits in steps and between directions."""
+        return (self.spread / steps_per_clock + self.match / 256) * PERIOD * 1e-12
 
     async def open(self, prog, modes=None, skew=None, calibrate=False, low=()):
         dut = self.dut
@@ -59,6 +64,8 @@ class Chip:
         elif self.always:
             c, self.grid = Chip.known
             await self.host.write(CAL, c["high"] << 18 | c["step_len"] << 8 | c["half_steps"])
+        if calibrate or self.always:
+            self.reading = self._reading(c["steps_per_clock"])
         self.modes = modes or {}
         for p in range(8):
             await self.host.pin(p, (modes or {}).get(p, "pp"), (skew or {}).get(p, 0))

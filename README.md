@@ -19,7 +19,7 @@ Drawn from the layout file the chip is made from.
 
 | | Where to check |
 |---|---|
-| **Every edge on all eight pins can land between two clocks**, in steps of about 0.23 ns, a seventieth of a clock. Input edges are timed as finely. | [how](docs/architecture.md), [the finished layout with its delays](docs/verification.md#with-the-delays-of-the-finished-layout) |
+| **Every edge on all eight pins can land between two clocks**, in steps of about 0.23 ns, a seventieth of a clock. Input edges are timed in steps of about 0.41 ns. | [how](docs/architecture.md), [the finished layout with its delays](docs/verification.md#with-the-delays-of-the-finished-layout) |
 | **It finds the limits of a real chip.** In four seconds it filled in the SPI timing table of an audio codec, and two builds of the FPGA agree to within 1.5 ns. | [next to the data sheet](fpga/README.md#what-was-measured) |
 | **Its measurements were checked against a known answer.** The registers of a CAN controller say when it reads a bit. The chip found that moment from outside for 13 settings, never more than 3.3 ns off. | [all 13](fpga/README.md#four-more-controllers-and-a-known-answer) |
 | **New protocols need no new hardware.** 115 programs, and the last 82 did not touch the RTL. 28 of them come from a list made by others, five of those drawn by lot. | [the lot](docs/drawn.md), [all programs](docs/protocols.md) |
@@ -120,7 +120,7 @@ device misreads. `make web` serves the same page locally.
 |---|---|
 | Design | complete: 47,558 cells and two memories on 1724 x 711 um |
 | Layout | done, 60 MHz met at the slow corner, no design rule errors, all 10 of Tiny Tapeout's prechecks pass. [docs/layout.md](docs/layout.md) |
-| Tests | 171 on the chip. On the reference model 420 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
+| Tests | 172 on the chip. On the reference model 420 of protocols and 300 of the bit engine in random settings. Random programs on both, proofs. [docs/verification.md](docs/verification.md) |
 | FPGA | runs on a PYNQ-Z2 at 40 MHz and talks to a real chip over I2C, SPI and I2S. [fpga/README.md](fpga/README.md) |
 
 ## Try it
